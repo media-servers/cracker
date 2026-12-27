@@ -40,6 +40,11 @@ final socials = [
     'https://github.com/media-servers/cracker/releases/latest',
     IconsaxPlusLinear.arrow_down_2,
   ),
+  const _Socials(
+    'Sponsor',
+    'https://github.com/sponsors/media-servers',
+    IconsaxPlusLinear.heart,
+  ),
   _Socials(
     'Fladder',
     'https://github.com/DonutWare/Fladder',

@@ -68,8 +68,8 @@ extension DownloadLabelFormatter on String {
 }
 
 class UpdateChecker {
-  final String owner = 'DonutWare';
-  final String repo = 'Fladder';
+  final String owner = 'media-servers';
+  final String repo = 'cracker';
 
   Future<List<ReleaseInfo>> fetchRecentReleases({int count = 5}) async {
     final info = await PackageInfo.fromPlatform();
@@ -95,7 +95,7 @@ class UpdateChecker {
         final name = asset['name'] as String? ?? '';
         final downloadUrl = asset['browser_download_url'] as String? ?? '';
 
-        if (name.contains('Android') && name.endsWith('.apk')) {
+        if (name.endsWith('.apk')) {
           downloads['android'] = downloadUrl;
         } else if (name.contains('iOS') && name.endsWith('.ipa')) {
           downloads['ios'] = downloadUrl;
