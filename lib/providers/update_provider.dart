@@ -68,12 +68,18 @@ class Update extends _$Update {
     }
   }
 
+  Future<List<ReleaseInfo>> refresh() => _fetchLatest();
+
   Future<List<ReleaseInfo>> _fetchLatest() async {
-    final latest = await updateChecker.fetchRecentReleases();
-    state = UpdatesModel(
-      lastRelease: latest,
-    );
-    return latest;
+    try {
+      final latest = await updateChecker.fetchRecentReleases();
+      state = UpdatesModel(
+        lastRelease: latest,
+      );
+      return latest;
+    } catch (_) {
+      return state.lastRelease;
+    }
   }
 }
 

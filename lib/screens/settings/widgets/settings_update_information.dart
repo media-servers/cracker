@@ -20,10 +20,14 @@ class SettingsUpdateInformation extends ConsumerStatefulWidget {
 }
 
 class _SettingsUpdateInformationState extends ConsumerState<SettingsUpdateInformation> {
+  bool _refreshing = false;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((value) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _refreshReleases();
+      if (!mounted) return;
       final latestRelease = ref.read(updateProvider.select((value) => value.latestRelease));
       if (latestRelease == null) return;
       final lastViewedUpdate = ref.read(clientSettingsProvider.select((value) => value.lastViewedUpdate));
@@ -33,6 +37,13 @@ class _SettingsUpdateInformationState extends ConsumerState<SettingsUpdateInform
             .update((value) => value.copyWith(lastViewedUpdate: latestRelease.version));
       }
     });
+  }
+
+  Future<void> _refreshReleases() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    await ref.read(updateProvider.notifier).refresh();
+    if (mounted) setState(() => _refreshing = false);
   }
 
   @override
@@ -55,11 +66,27 @@ class _SettingsUpdateInformationState extends ConsumerState<SettingsUpdateInform
             onTap: () => ref
                 .read(clientSettingsProvider.notifier)
                 .update((value) => value.copyWith(checkForUpdates: !checkForUpdate)),
-            trailing: Switch(
-              value: checkForUpdate,
-              onChanged: (value) => ref
-                  .read(clientSettingsProvider.notifier)
-                  .update((value) => value.copyWith(checkForUpdates: !checkForUpdate)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Refresh releases',
+                  onPressed: _refreshing ? null : _refreshReleases,
+                  icon: _refreshing
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+                Switch(
+                  value: checkForUpdate,
+                  onChanged: (value) => ref
+                      .read(clientSettingsProvider.notifier)
+                      .update((value) => value.copyWith(checkForUpdates: !checkForUpdate)),
+                ),
+              ],
             ),
           ),
           if (latestRelease != null)
@@ -70,6 +97,15 @@ class _SettingsUpdateInformationState extends ConsumerState<SettingsUpdateInform
           ...otherReleases.where((element) => element != latestRelease).map(
                 (value) => UpdateInformation(releaseInfo: value),
               ),
+          if (otherReleases.isEmpty && !_refreshing)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: OutlinedButton.icon(
+                onPressed: () => launchUrl(context, 'https://github.com/media-servers/cracker/releases'),
+                icon: const Icon(Icons.open_in_new),
+                label: const Text('View Cracker Releases on GitHub'),
+              ),
+            ),
         ],
       ),
     );
@@ -93,14 +129,14 @@ class UpdateInformation extends StatelessWidget {
       collapsedBackgroundColor: releaseInfo.isNewerThanCurrent ? context.colors.primaryContainer : null,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       collapsedShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: Text(releaseInfo.version),
+      title: Text('v${releaseInfo.version}'),
       initiallyExpanded: expanded,
       childrenPadding: const EdgeInsets.all(16),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Card(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
             child: MarkdownWidget(
               data: releaseInfo.changelog,
               shrinkWrap: true,
@@ -117,17 +153,25 @@ class UpdateInformation extends StatelessWidget {
             );
           },
         ),
-        const Divider(),
-        ...releaseInfo.otherDownloads.entries.map(
-          (entry) {
-            return ElevatedButton(
-              onPressed: () => launchUrl(context, entry.value),
-              child: Text(
-                entry.key.prettifyKey(),
-              ),
-            );
-          },
-        )
+        if (releaseInfo.url.isNotEmpty)
+          OutlinedButton.icon(
+            onPressed: () => launchUrl(context, releaseInfo.url),
+            icon: const Icon(Icons.open_in_new),
+            label: const Text('Open Release on GitHub'),
+          ),
+        if (releaseInfo.otherDownloads.isNotEmpty) ...[
+          const Divider(),
+          ...releaseInfo.otherDownloads.entries.map(
+            (entry) {
+              return ElevatedButton(
+                onPressed: () => launchUrl(context, entry.value),
+                child: Text(
+                  entry.key.prettifyKey(),
+                ),
+              );
+            },
+          ),
+        ],
       ].addInBetween(const SizedBox(height: 12)),
     );
   }
