@@ -20,14 +20,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve Flutter version from .fvmrc
+      - name: Resolve Flutter version & build version
         run: |
           if [ -f .fvmrc ]; then
             FLUTTER_VERSION=$(jq -r '.flutter // "stable"' .fvmrc)
           else
             FLUTTER_VERSION="stable"
           fi
+          BUILD_NUMBER="${{ github.run_number }}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            BUILD_NAME="${GITHUB_REF_NAME#v}"
+          else
+            BUILD_NAME="0.13.${BUILD_NUMBER}"
+          fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "Building Cracker ${BUILD_NAME} (versionCode ${BUILD_NUMBER})"
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -41,6 +50,14 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
+      - name: Restore fallback signing keystore cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/keystore.jks
+            android/app/key.properties
+          key: cracker-release-keystore-v1
+
       - name: Configure Android signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -51,14 +68,19 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Using repository signing secrets..."
             echo "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
-            STORE_PASS="$KEYSTORE_PASSWORD"
-            ALIAS="$KEY_ALIAS"
-            KEY_PASS="$KEY_PASSWORD"
+            cat <<EOF > android/app/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=keystore.jks
+          EOF
+          elif [ -f android/app/keystore.jks ] && [ -f android/app/key.properties ]; then
+            echo "Reusing cached fallback keystore so APK upgrades work seamlessly."
           else
-            echo "::warning::Signing secrets not set; generating a temporary release keystore."
-            STORE_PASS="cracker-temp-store"
+            echo "::warning::Signing secrets not set; generating a cached fallback release keystore."
+            STORE_PASS="cracker-release-store"
             ALIAS="cracker"
-            KEY_PASS="cracker-temp-key"
+            KEY_PASS="cracker-release-key"
             keytool -genkeypair -v \
               -keystore android/app/keystore.jks \
               -storetype JKS \
@@ -69,19 +91,24 @@ jobs:
               -storepass "$STORE_PASS" \
               -keypass "$KEY_PASS" \
               -dname "CN=Cracker, OU=MediaServers, O=Cracker, L=NA, ST=NA, C=US"
-          fi
-          cat <<EOF > android/app/key.properties
+            cat <<EOF > android/app/key.properties
           storePassword=$STORE_PASS
           keyPassword=$KEY_PASS
           keyAlias=$ALIAS
           storeFile=keystore.jks
           EOF
+          fi
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build release APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64 --flavor production
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --flavor production \
+            --build-name="${BUILD_NAME}" \
+            --build-number="${BUILD_NUMBER}"
 
       - name: Normalize APK output path
         run: |
@@ -102,21 +129,19 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cracker-android-arm64-release
+          name: cracker-android-arm64-v${{ env.BUILD_NAME }}
           path: build/app/outputs/flutter-apk/app-release.apk
 
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
-            if [ -z "$TAG" ]; then
-              TAG="latest"
-            fi
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${BUILD_NAME}"
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Cracker $TAG" --notes "Automated Cracker Android release build (arm64)."
+            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker Android release build (arm64, versionCode ${BUILD_NUMBER})."
           fi
           gh release upload "$TAG" build/app/outputs/flutter-apk/app-release.apk --clobber

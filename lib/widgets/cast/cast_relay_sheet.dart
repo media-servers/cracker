@@ -10,6 +10,7 @@ import 'package:fladder/providers/video_player_provider.dart';
 Future<void> showCastRelaySheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (_) => const CastRelaySheet(),
@@ -71,8 +72,11 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
     final theme = Theme.of(context);
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 20,
+      ),
       child: SafeArea(
+        top: false,
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(

@@ -8,6 +8,7 @@ import 'package:fladder/providers/syncplay/syncplay_provider.dart';
 Future<void> showSyncPlayGroupSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (_) => const SyncPlayGroupSheet(),

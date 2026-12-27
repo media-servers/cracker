@@ -3,10 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'package:fladder/models/item_base_model.dart';
+import 'package:fladder/providers/api_provider.dart';
 import 'package:fladder/providers/items/movies_details_provider.dart';
 import 'package:fladder/providers/user_provider.dart';
+import 'package:fladder/widgets/cast/cast_relay_sheet.dart';
 import 'package:fladder/routes/auto_router.gr.dart';
 import 'package:fladder/screens/details_screens/components/media_stream_information.dart';
 import 'package:fladder/screens/details_screens/components/overview_header.dart';
@@ -113,6 +116,24 @@ class _ItemDetailScreenState extends ConsumerState<MovieDetailScreen> {
                       selected: details.userData.played,
                       selectedIcon: IconsaxPlusBold.tick_circle,
                       icon: IconsaxPlusLinear.tick_circle,
+                    ),
+                    SelectableIconButton(
+                      refreshOnEnd: false,
+                      onPressed: () async => showCastRelaySheet(detailsContext),
+                      selected: false,
+                      icon: IconsaxPlusLinear.mirroring_screen,
+                    ),
+                    SelectableIconButton(
+                      refreshOnEnd: false,
+                      onPressed: () async {
+                        final base = (ref.read(serverUrlProvider) ?? '').replaceAll(RegExp(r'/+$'), '');
+                        final link = base.isNotEmpty
+                            ? '$base/web/#/details?id=${details.id}'
+                            : 'cracker://details?id=${details.id}';
+                        await SharePlus.instance.share(ShareParams(text: link, subject: details.name));
+                      },
+                      selected: false,
+                      icon: IconsaxPlusLinear.share,
                     ),
                     SelectableIconButton(
                       refreshOnEnd: false,
