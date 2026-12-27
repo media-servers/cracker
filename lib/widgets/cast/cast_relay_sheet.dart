@@ -58,9 +58,7 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
     }
     Future.microtask(() async {
       final notifier = ref.read(castRelayProvider.notifier);
-      // Always start scanning for nearby Cast receivers automatically.
       notifier.scanReceivers();
-      // Auto-start the relay server whenever we have a media URL.
       if (_urlCtrl.text.trim().isNotEmpty) {
         await notifier.startRelay(
           upstreamUrl: _urlCtrl.text.trim(),
@@ -120,6 +118,7 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
     final state = ref.watch(castRelayProvider);
     final notifier = ref.read(castRelayProvider.notifier);
     final theme = Theme.of(context);
+    final title = widget.item?.name ?? 'Cracker Stream';
 
     return Padding(
       padding: EdgeInsets.only(
@@ -139,7 +138,7 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      widget.item?.name ?? 'Google Cast Relay Server',
+                      widget.item?.name ?? 'Cast to Device',
                       style: theme.textTheme.titleLarge,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -147,22 +146,66 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                   ),
                   Chip(
                     visualDensity: VisualDensity.compact,
-                    label: Text(state.isRunning ? 'Serving' : 'Idle'),
+                    label: Text(state.casting ? (state.castPlayerState ?? 'Casting') : (state.isRunning ? 'Relay Ready' : 'Idle')),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               Text(
-                'Auto-relays your Tailscale/HTTPS Jellyfin stream over your device’s LAN IP so Cast & DLNA receivers outside the tailnet can play it.',
+                'Tap Cast on any Google Cast / Android TV device to start playback directly through this phone’s LAN relay.',
                 style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
+              if (state.casting && state.selectedReceiver != null) ...[
+                const SizedBox(height: 12),
+                Card(
+                  color: theme.colorScheme.primaryContainer.withAlpha(140),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Casting to ${state.selectedReceiver!.name}',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: notifier.castPlay,
+                              icon: const Icon(IconsaxPlusLinear.play, size: 18),
+                              label: const Text('Play'),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: notifier.castPause,
+                              icon: const Icon(IconsaxPlusLinear.pause, size: 18),
+                              label: const Text('Pause'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: notifier.castStop,
+                              icon: const Icon(IconsaxPlusLinear.stop, size: 18),
+                              label: const Text('Stop'),
+                            ),
+                            TextButton.icon(
+                              onPressed: notifier.castDisconnect,
+                              icon: Icon(IconsaxPlusLinear.close_circle, size: 18, color: theme.colorScheme.error),
+                              label: Text('Disconnect', style: TextStyle(color: theme.colorScheme.error)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
-              // Discovered receivers
               Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'Nearby Cast Receivers (${state.receivers.length})',
+                      'Nearby Receivers (${state.receivers.length})',
                       style: theme.textTheme.titleSmall,
                     ),
                   ),
@@ -184,8 +227,8 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Text(
                     state.scanning
-                        ? 'Scanning local network for Chromecast / Cast receivers...'
-                        : 'No receivers found on LAN. Enter an IP below or tap refresh.',
+                        ? 'Scanning LAN for Google Cast & DLNA receivers...'
+                        : 'No receivers found on LAN. Make sure the TV is on the same Wi-Fi, or enter its IP below.',
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 )
@@ -197,23 +240,43 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                     child: ListTile(
                       dense: true,
                       leading: Icon(
-                        IconsaxPlusLinear.monitor,
+                        receiver.supportsOneTapCast ? IconsaxPlusLinear.mirroring_screen : IconsaxPlusLinear.monitor,
                         color: selected ? theme.colorScheme.primary : null,
                       ),
                       title: Text(receiver.name),
                       subtitle: Text([
+                        receiver.supportsOneTapCast ? 'Google Cast' : 'DLNA',
                         receiver.host,
                         if (receiver.model?.isNotEmpty == true) receiver.model!,
                       ].join(' • ')),
-                      trailing: selected
-                          ? const Chip(visualDensity: VisualDensity.compact, label: Text('Selected'))
-                          : FilledButton.tonal(
-                              onPressed: () async {
+                      trailing: FilledButton.tonalIcon(
+                        icon: Icon(
+                          receiver.supportsOneTapCast ? IconsaxPlusLinear.play : IconsaxPlusLinear.link,
+                          size: 16,
+                        ),
+                        label: Text(receiver.supportsOneTapCast ? (selected && state.casting ? 'Recast' : 'Cast') : 'Relay'),
+                        onPressed: state.loading
+                            ? null
+                            : () async {
                                 _hostCtrl.text = receiver.host;
-                                await notifier.selectReceiver(receiver, upstreamUrl: _urlCtrl.text);
+                                final ok = await notifier.castToReceiver(
+                                  receiver,
+                                  upstreamUrl: _urlCtrl.text,
+                                  title: title,
+                                );
+                                if (ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        receiver.supportsOneTapCast
+                                            ? 'Casting to ${receiver.name}...'
+                                            : 'Relay bound for ${receiver.name}. Copy URL below.',
+                                      ),
+                                    ),
+                                  );
+                                }
                               },
-                              child: const Text('Use'),
-                            ),
+                      ),
                     ),
                   );
                 }),
@@ -251,7 +314,7 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
               const SizedBox(height: 14),
               if (state.isRunning && state.relayUrl != null) ...[
                 Card(
-                  color: theme.colorScheme.primaryContainer.withAlpha(110),
+                  color: theme.colorScheme.surfaceContainerHighest,
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Column(

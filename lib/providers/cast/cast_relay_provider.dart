@@ -5,7 +5,10 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/legacy.dart';
 
+import 'package:fladder/providers/cast/cast_v2_client.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
+
+enum CastReceiverKind { googleCast, dlna }
 
 class CastReceiver {
   const CastReceiver({
@@ -13,20 +16,26 @@ class CastReceiver {
     required this.host,
     this.port = 8009,
     this.model,
+    this.kind = CastReceiverKind.googleCast,
+    this.locationUrl,
   });
 
   final String name;
   final String host;
   final int port;
   final String? model;
+  final CastReceiverKind kind;
+  final String? locationUrl;
 
-  String get id => '$host:$port';
+  bool get supportsOneTapCast => kind == CastReceiverKind.googleCast;
+  String get id => '${kind.name}:$host:$port';
 }
 
 class CastRelayState {
   const CastRelayState({
     this.isRunning = false,
     this.loading = false,
+    this.casting = false,
     this.scanning = false,
     this.relayUrl,
     this.subtitleVttUrl,
@@ -35,10 +44,12 @@ class CastRelayState {
     this.contentType = 'video/mp4',
     this.receivers = const [],
     this.selectedReceiver,
+    this.castPlayerState,
   });
 
   final bool isRunning;
   final bool loading;
+  final bool casting;
   final bool scanning;
   final String? relayUrl;
   final String? subtitleVttUrl;
@@ -47,10 +58,12 @@ class CastRelayState {
   final String contentType;
   final List<CastReceiver> receivers;
   final CastReceiver? selectedReceiver;
+  final String? castPlayerState;
 
   CastRelayState copyWith({
     bool? isRunning,
     bool? loading,
+    bool? casting,
     bool? scanning,
     String? relayUrl,
     String? subtitleVttUrl,
@@ -61,10 +74,14 @@ class CastRelayState {
     String? contentType,
     List<CastReceiver>? receivers,
     CastReceiver? selectedReceiver,
+    bool clearSelected = false,
+    String? castPlayerState,
+    bool clearCastState = false,
   }) {
     return CastRelayState(
       isRunning: isRunning ?? this.isRunning,
       loading: loading ?? this.loading,
+      casting: casting ?? this.casting,
       scanning: scanning ?? this.scanning,
       relayUrl: clearUrls ? null : (relayUrl ?? this.relayUrl),
       subtitleVttUrl: clearUrls ? null : (subtitleVttUrl ?? this.subtitleVttUrl),
@@ -72,7 +89,8 @@ class CastRelayState {
       error: clearError ? null : (error ?? this.error),
       contentType: contentType ?? this.contentType,
       receivers: receivers ?? this.receivers,
-      selectedReceiver: selectedReceiver ?? this.selectedReceiver,
+      selectedReceiver: clearSelected ? null : (selectedReceiver ?? this.selectedReceiver),
+      castPlayerState: clearCastState ? null : (castPlayerState ?? this.castPlayerState),
     );
   }
 }
@@ -82,18 +100,30 @@ final castRelayProvider = StateNotifierProvider<CastRelayNotifier, CastRelayStat
 });
 
 /// Serves media fetched over Tailscale/HTTPS from this device's LAN IP via
-/// Chudder's [LocalMediaProxy], and discovers Google Cast receivers on the LAN
-/// via pure-Dart mDNS (`_googlecast._tcp.local`).
+/// Chudder's [LocalMediaProxy], discovers Google Cast receivers (mDNS) and
+/// DLNA/UPnP renderers (SSDP), and casts directly with one tap via [CastV2Client].
 class CastRelayNotifier extends StateNotifier<CastRelayState> {
-  CastRelayNotifier() : super(const CastRelayState());
+  CastRelayNotifier() : super(const CastRelayState()) {
+    _castClient.onPlayerStateChanged = (ps) {
+      if (mounted) state = state.copyWith(castPlayerState: ps);
+    };
+    _castClient.onDisconnected = () {
+      if (mounted) {
+        state = state.copyWith(casting: false, clearCastState: true);
+      }
+    };
+  }
 
   final LocalMediaProxy _proxy = LocalMediaProxy();
+  final CastV2Client _castClient = CastV2Client();
   Timer? _scanTimer;
-  RawDatagramSocket? _scanSocket;
+  RawDatagramSocket? _mdnsSocket;
+  RawDatagramSocket? _ssdpSocket;
 
   @override
   void dispose() {
     _stopScan();
+    _castClient.dispose();
     _proxy.stop();
     super.dispose();
   }
@@ -101,12 +131,14 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
   void _stopScan() {
     _scanTimer?.cancel();
     _scanTimer = null;
-    _scanSocket?.close();
-    _scanSocket = null;
+    _mdnsSocket?.close();
+    _mdnsSocket = null;
+    _ssdpSocket?.close();
+    _ssdpSocket = null;
   }
 
-  /// Sends an mDNS PTR query for `_googlecast._tcp.local` and parses A/SRV/TXT
-  /// records to discover nearby Google Cast / Chromecast receivers on LAN.
+  /// Discovers Google Cast (`_googlecast._tcp.local`) and DLNA/UPnP
+  /// (`urn:schemas-upnp-org:device:MediaRenderer:1`) receivers in parallel.
   Future<void> scanReceivers({Duration timeout = const Duration(seconds: 4)}) async {
     _stopScan();
     state = state.copyWith(scanning: true);
@@ -119,7 +151,6 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     final txtModels = <String, String>{};
 
     void rebuild() {
-      final list = <CastReceiver>[];
       for (final entry in srvTargets.entries) {
         final instance = entry.key;
         final target = entry.value;
@@ -128,19 +159,27 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         final port = srvPorts[instance] ?? 8009;
         final name = txtNames[instance] ?? instance.split('.').first;
         final model = txtModels[instance];
-        final receiver = CastReceiver(name: name, host: ip, port: port, model: model);
+        final receiver = CastReceiver(
+          name: name,
+          host: ip,
+          port: port,
+          model: model,
+          kind: CastReceiverKind.googleCast,
+        );
         found[receiver.id] = receiver;
       }
       if (mounted) {
-        list.addAll(found.values);
+        final list = found.values.toList()
+          ..sort((a, b) => a.kind == b.kind ? a.name.compareTo(b.name) : a.kind.index.compareTo(b.kind.index));
         state = state.copyWith(receivers: list);
       }
     }
 
+    // 1. mDNS scan for Google Cast / Android TV / Chromecast
     try {
       final mdnsAddr = InternetAddress('224.0.0.251');
       final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: true);
-      _scanSocket = socket;
+      _mdnsSocket = socket;
       socket.multicastLoopback = false;
       socket.listen((event) {
         if (event != RawSocketEvent.read) return;
@@ -152,23 +191,55 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
 
       final query = _buildMdnsPtrQuery('_googlecast._tcp.local');
       socket.send(query, mdnsAddr, 5353);
-      // Send a second burst shortly after to survive UDP packet loss on Wi-Fi.
       Timer(const Duration(milliseconds: 600), () {
-        if (_scanSocket != null) {
+        if (_mdnsSocket != null) {
           try {
-            _scanSocket!.send(query, mdnsAddr, 5353);
+            _mdnsSocket!.send(query, mdnsAddr, 5353);
           } catch (_) {}
         }
       });
+    } catch (_) {}
 
-      _scanTimer = Timer(timeout, () {
-        _stopScan();
-        if (mounted) state = state.copyWith(scanning: false);
+    // 2. SSDP scan for DLNA / UPnP MediaRenderers (smart TVs, Fire TV receiver apps)
+    try {
+      final ssdpAddr = InternetAddress('239.255.255.250');
+      final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: true);
+      _ssdpSocket = socket;
+      socket.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = socket.receive();
+        if (dg == null) return;
+        final text = utf8.decode(dg.data, allowMalformed: true);
+        final locMatch = RegExp(r'^LOCATION:\s*(.+)$', multiLine: true, caseSensitive: false).firstMatch(text);
+        final srvMatch = RegExp(r'^SERVER:\s*(.+)$', multiLine: true, caseSensitive: false).firstMatch(text);
+        final loc = locMatch?.group(1)?.trim();
+        final uri = loc != null ? Uri.tryParse(loc) : null;
+        if (uri == null || uri.host.isEmpty) return;
+        final serverLabel = srvMatch?.group(1)?.trim().split(' ').first ?? 'DLNA Renderer';
+        final receiver = CastReceiver(
+          name: '$serverLabel (${uri.host})',
+          host: uri.host,
+          port: uri.hasPort ? uri.port : 80,
+          model: 'DLNA / UPnP',
+          kind: CastReceiverKind.dlna,
+          locationUrl: loc,
+        );
+        found[receiver.id] = receiver;
+        rebuild();
       });
-    } catch (_) {
+
+      const ssdpQuery = 'M-SEARCH * HTTP/1.1\r\n'
+          'HOST: 239.255.255.250:1900\r\n'
+          'MAN: "ssdp:discover"\r\n'
+          'MX: 2\r\n'
+          'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n';
+      socket.send(utf8.encode(ssdpQuery), ssdpAddr, 1900);
+    } catch (_) {}
+
+    _scanTimer = Timer(timeout, () {
       _stopScan();
       if (mounted) state = state.copyWith(scanning: false);
-    }
+    });
   }
 
   Future<String?> startRelay({
@@ -217,31 +288,87 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     }
   }
 
-  Future<String?> selectReceiver(CastReceiver receiver, {required String upstreamUrl}) async {
-    state = state.copyWith(selectedReceiver: receiver);
-    return startRelay(
+  /// True one-tap Cast: starts LocalMediaProxy on the receiver's subnet,
+  /// connects via CastV2 TLS (port 8009), launches Default Media Receiver,
+  /// and begins playback immediately.
+  Future<bool> castToReceiver(
+    CastReceiver receiver, {
+    required String upstreamUrl,
+    String title = 'Cracker Stream',
+    String? subtitleUpstreamUrl,
+  }) async {
+    state = state.copyWith(
+      selectedReceiver: receiver,
+      loading: true,
+      clearError: true,
+    );
+
+    final relayUrl = await startRelay(
       upstreamUrl: upstreamUrl,
+      subtitleUpstreamUrl: subtitleUpstreamUrl,
       rendererHost: receiver.host,
       rendererPort: receiver.port,
     );
+    if (relayUrl == null) return false;
+
+    if (!receiver.supportsOneTapCast) {
+      // DLNA receivers can use the generated LAN relay URL directly.
+      state = state.copyWith(loading: false);
+      return true;
+    }
+
+    try {
+      await _castClient.connect(receiver.host, port: receiver.port);
+      await _castClient.loadMedia(
+        mediaUrl: relayUrl,
+        contentType: state.contentType,
+        title: title,
+        subtitleVttUrl: state.subtitleVttUrl,
+      );
+      state = state.copyWith(
+        loading: false,
+        casting: true,
+        castPlayerState: state.castPlayerState ?? 'PLAYING',
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(
+        loading: false,
+        casting: false,
+        error: 'Cast to ${receiver.name} failed: $e',
+      );
+      return false;
+    }
+  }
+
+  Future<void> castPlay() => _castClient.play();
+  Future<void> castPause() => _castClient.pause();
+  Future<void> castStop() async {
+    await _castClient.stop();
+    if (mounted) state = state.copyWith(castPlayerState: 'IDLE');
+  }
+
+  Future<void> castDisconnect() async {
+    await _castClient.disconnect();
+    if (mounted) state = state.copyWith(casting: false, clearCastState: true, clearSelected: true);
   }
 
   Future<void> stopRelay() async {
+    await _castClient.disconnect();
     await _proxy.stop();
     state = CastRelayState(receivers: state.receivers, scanning: state.scanning);
   }
 
   Uint8List _buildMdnsPtrQuery(String name) {
     final bytes = BytesBuilder();
-    // DNS Header: ID=0, Flags=0, QDCOUNT=1, AN=NS=AR=0
     bytes.add([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
     for (final label in name.split('.')) {
       bytes.addByte(label.length);
       bytes.add(utf8.encode(label));
     }
-    bytes.addByte(0); // root terminator
-    bytes.add([0, 12]); // QTYPE = PTR (12)
-    bytes.add([0, 1]); // QCLASS = IN (1)
+    bytes.addByte(0);
+    bytes.add([0, 12]); // PTR
+    bytes.add([0, 1]); // IN
     return bytes.toBytes();
   }
 
@@ -279,17 +406,14 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         if (offset + rdLen > data.length) break;
 
         if (type == 1 && rdLen == 4) {
-          // A record (IPv4)
           final ip = '${data[offset]}.${data[offset + 1]}.${data[offset + 2]}.${data[offset + 3]}';
           targetIps[name] = ip;
         } else if (type == 33 && rdLen >= 6) {
-          // SRV record
           final port = bd.getUint16(offset + 4);
           final target = _readDnsName(data, offset + 6).$1;
           srvPorts[name] = port;
           srvTargets[name] = target;
         } else if (type == 16) {
-          // TXT record
           var tOff = offset;
           final end = offset + rdLen;
           while (tOff < end) {

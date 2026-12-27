@@ -29,12 +29,22 @@ class _Socials {
 
 final socials = [
   _Socials(
-    'Cracker GitHub',
+    'Cracker Repo',
     'https://github.com/media-servers/cracker',
     FontAwesomeIcons.githubAlt.data,
   ),
+  const _Socials(
+    'Report Issue',
+    'https://github.com/media-servers/cracker/issues',
+    IconsaxPlusLinear.warning_2,
+  ),
+  const _Socials(
+    'Releases',
+    'https://github.com/media-servers/cracker/releases/latest',
+    IconsaxPlusLinear.arrow_down_2,
+  ),
   _Socials(
-    'Upstream Fladder',
+    'Fladder',
     'https://github.com/DonutWare/Fladder',
     FontAwesomeIcons.githubAlt.data,
   ),
@@ -117,22 +127,28 @@ class _SocialsSection extends StatelessWidget {
           style: Theme.of(context).textTheme.titleLarge,
         ),
         const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          alignment: WrapAlignment.center,
           children: socials
               .map(
                 (e) => IconButton.filledTonal(
                   onPressed: () => launchUrl(context, e.url),
-                  icon: Column(
-                    children: [
-                      Icon(e.icon),
-                      Text(e.label),
-                    ],
+                  icon: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(e.icon),
+                        const SizedBox(height: 2),
+                        Text(e.label, style: Theme.of(context).textTheme.labelSmall),
+                      ],
+                    ),
                   ),
                 ),
               )
-              .toList()
-              .addInBetween(const SizedBox(width: 16)),
+              .toList(),
         )
       ],
     );
