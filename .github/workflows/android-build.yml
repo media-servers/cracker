@@ -29,11 +29,11 @@ jobs:
           fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Set up Java 17 (Temurin)
+      - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

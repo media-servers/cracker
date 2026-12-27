@@ -1,151 +1,68 @@
-
 <h1 align="center">
   <br>
-    <a href="https://github.com/DonutWare/Fladder"><img src="https://raw.githubusercontent.com/DonutWare/Fladder/refs/heads/develop/icons/production/fladder_macos_icon.png" alt="Fladder" width="200"></a>
+  <a href="https://github.com/media-servers/cracker"><img src="icons/cracker_icon.png" alt="Cracker" width="160"></a>
   <br>
-  Fladder
+  Cracker
   <br>
 </h1>
 
-<h4 align="center">A cross-platform Jellyfin Frontend built on top of <a href="https://flutter.dev/" target="_blank">Flutter</a>.</h4>
+<h4 align="center">A cross-platform Jellyfin / Ferrofin client with a built-in Server Admin Dashboard & Settings suite, built on <a href="https://flutter.dev/" target="_blank">Flutter</a> and based on <a href="https://github.com/DonutWare/Fladder" target="_blank">Fladder</a> (GPL-3.0).</h4>
 
 <p align="center">
-  <a href="#key-features">Key Features</a> •
-  <a href="#screenshots">Screenshots</a> •
-  <a href="#planned-features">Planned Features</a> •
+  <a href="#features">Features</a> •
+  <a href="#server-admin-dashboard">Admin Dashboard</a> •
   <a href="#download">Download</a> •
-  <a href="#how-to-contribute">Contributing</a> •
-  <a href="#credits">Credits</a> •
-  <a href="#license">License</a>
+  <a href="#building-from-source">Building</a> •
+  <a href="#credits--license">Credits & License</a>
 </p>
 
 <div align="center">
-  
-  [![Build](https://github.com/DonutWare/Fladder/actions/workflows/build.yml/badge.svg?branch=develop)](https://github.com/DonutWare/Fladder/actions/workflows/build.yml)
-  [![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/DonutWare/fladder/total)](https://github.com/DonutWare/Fladder/releases/latest)
-  [![GitHub Release](https://img.shields.io/github/v/release/DonutWare/fladder?display_name=tag)](https://github.com/DonutWare/Fladder/releases/latest)
-  [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-%23FE5196?logo=conventionalcommits&logoColor=white)](https://conventionalcommits.org)
-  
+
+  [![Android Release Build](https://github.com/media-servers/cracker/actions/workflows/android-build.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/android-build.yml)
+  [![Daily Security Audit](https://github.com/media-servers/cracker/actions/workflows/daily-security-audit.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/daily-security-audit.yml)
+  [![GitHub Release](https://img.shields.io/github/v/release/media-servers/cracker?display_name=tag)](https://github.com/media-servers/cracker/releases/latest)
+  [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+
 </div>
 
+## Features
 
+All upstream **Fladder** features are preserved intact, plus Cracker-specific enhancements:
 
-## Key Features
+- **Unique Android package (`com.vinayp.cracker`)** — installs cleanly alongside Fladder and other Jellyfin clients
+- **Smart server URL handling** — accepts bare domains or IPs (strips whitespace/trailing slashes, tries `https://` with automatic `http://` fallback for LAN/Tailscale hosts, cleartext enabled)
+- **Adaptive & Material You themed icon** — full-color cracker launcher icon with a solid single-color `<monochrome>` vector layer padded to the 66dp safe zone of the 108dp canvas (Android 13+)
+- **Media playback & syncing** — Direct Play, Transcode, Offline sync/downloads, trickplay scrubbing, intro/credits skipping, comic reader (`.cbz`, `.cbr`), Live TV, Seerr integration
+- **Cross-platform UI** — Android (+ TV), Web, Linux, Windows, macOS, iOS
 
-* Play media – Stream or sync content locally to your device
-* Manage your library – Refresh content and edit metadata
-* Multiple profiles – add multiple users or different servers easily switching between
-* Direct, Transcode and Offline playback
-* Media segments skipping (Intro/Credits etc.)
-* Trickplay support (timeline scrubbing)
-* Dark/Light mode and multiple color styles to pick
-* Simple comic book format reading support (.cbz, .cbr)
-* Sync items for all platforms
-* Download items and keep progress in sync
-* Keyboard shortcuts
-* Adaptive layout for all platforms
-* Next-up overview when watching a queue
-* Server management
-* Seerr/Jellyseerr integration
-* Platforms
-  - Android + TV
-  - Web + Docker
-  - macOS
-  - Windows 
-  - iOS 
-  - Linux 
- 
-## Screenshots
-<details close>
-  <summary>Mobile</summary>
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Dashboard.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Details.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Details_2.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Favourites.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Library.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Library_Search.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Resume_Tab.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Sync.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Settings.png?raw=true" alt="Fladder" width="200">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Mobile/Player.png?raw=true" alt="Fladder" width="1280">  
-</details>
+## Server Admin Dashboard
 
-<details close>
-  <summary>Tablet</summary>
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Dashboard.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Details.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Details_2.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Favourites.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Library.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Library_Search.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Resume_Tab.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Sync.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Settings.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Tablet/Player.png?raw=true" alt="Fladder" width="1280">   
-</details>
+Built strictly for server administrators (`user.policy.isAdministrator == true`), enforced both in navigation and via an `AutoRouteGuard` that redirects non-admins to a `403` Access Denied screen:
 
-<details close>
-  <summary>Television</summary>
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Dashboard.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Details.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Favourites.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Library.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Library_Search.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Sync.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Settings.png?raw=true" alt="Fladder" width="1280">  
-   <img src="https://github.com/DonutWare/Fladder/blob/develop/assets/marketing/screenshots/Television/Player.png?raw=true" alt="Fladder" width="1280">   
-</details>
-
-Web/Desktop [try out the web build!](https://DonutWare.github.io/Fladder)
-> [!NOTE]
-> The GitHub hosted web build only allows `https` connections. This is a limitation on GitHub's end, for self-hosted versions `http` works fine.
-
-## Planned Features
-
-* Chromecast support
-* Improved dPad navigation for non-tv devices
-* [And more???](https://github.com/DonutWare/Fladder/discussions/categories/ideas)
+- **Overview (`/admin`)** — Server info (`ServerName`, `Version`, `OperatingSystem`, `Id`), active sessions with Direct Play / Transcode status and remote **Stop** / **Send Message** controls, scheduled tasks with one-tap **Run Now** / **Stop**, and quick actions (**Scan All Libraries**, **Restart Server**, **Shutdown**) with confirmation dialogs.
+- **Users & Permissions (`/admin/users`)** — Create/delete users and edit full `UserPolicy` settings (`IsAdministrator`, `IsDisabled`, `IsHidden`, downloading, deletion, playback, video/audio transcoding, `EnableAllFolders` / `EnabledFolders`, and `MaxParentalRating`).
+- **Libraries & Server Settings (`/admin/settings`)** — View virtual folders with per-library refresh, edit core `ServerConfiguration` fields (server name, metadata/cache paths, UI culture, Quick Connect), and inspect recent activity log entries & errors.
+- **Responsive layout** — `NavigationRail` on tablet/desktop (`>= 720px`) and `NavigationBar` on mobile.
 
 ## Download
 
-The latest executables for Windows, macOS, Linux, iOS, Android and Web can be found on the [releases page](https://github.com/DonutWare/Fladder/releases).
+Grab the latest signed arm64 Android APK (`app-release.apk`) from the [Releases](https://github.com/media-servers/cracker/releases/latest) page.
 
-You can pull the Docker version using the following tags: ```ghcr.io/donutware/fladder:latest```. or ```ghcr.io/donutware/fladder-rootless:latest```
+## Building from Source
 
-*Platform-specific installation and usage instructions can be found [here](https://github.com/DonutWare/Fladder/blob/develop/INSTALL.md).*
+```bash
+flutter pub get
+dart run build_runner build --delete-conflicting-outputs
+flutter build apk --release --target-platform android-arm64 --flavor production
+```
 
-<a href='https://play.google.com/store/apps/details?id=nl.jknaapen.fladder&pcampaignid=pcampaignidMKT-Other-global-all-co-prtnr-py-PartBadge-Mar2515-1'><img alt='Get it on Google Play' src='https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png' width=250 align='middle'/></a>
-<a href='https://flathub.org/apps/nl.jknaapen.fladder'><img alt='Get it on Flathub' src='https://flathub.org/api/badge?locale=en' width=192 align='middle'/></a>
+## CI/CD Workflows
 
-> [!WARNING]
-> (Windows) Some flutter applications are marked as false positives by windows defender for more info see [this issue](https://github.com/DonutWare/Fladder/issues/197#issuecomment-2568906874).
+- **Android Release Build** (`.github/workflows/android-build.yml`) — Builds & signs `android-arm64` release APK on pushes to `main` and `v*` tags (Java 21 Temurin), verifies with `apksigner`, uploads artifact, and attaches to the latest GitHub Release.
+- **Daily Security Audit** (`.github/workflows/daily-security-audit.yml`) — Runs daily at `02:00 UTC` (`flutter pub outdated`, `dart pub audit` / `osv-scanner`), applies safe `flutter pub upgrade --tighten`, verifies `flutter analyze` & `flutter test`, commits updates, and triggers a fresh Android build.
 
-## How to Contribute
-Interested in contributing? Here are a couple of ways you can help:
+## Credits & License
 
-### 🐛 Reporting Bugs
-- Before reporting a bug, **please ensure** that the issue hasn't been reported already.
-- When submitting a bug report, provide detailed steps on how the bug can be reproduced. This will help us to understand and fix the issue faster.
-- Bug reports are appreciated and very helpful!
+Cracker is based on [**Fladder**](https://github.com/DonutWare/Fladder) by **DonutWare** and all its contributors.
 
-### 🚀 Submitting Pull Requests
-- **Pull requests are always welcome!** 
-- For new features or large changes, please open a discussion or issue first to ensure that no one else is already working on it.
-- **Keep pull requests short and focused**: try to avoid fixing multiple issues in a single pull request. This helps make the review process smoother and quicker.
-
-### 🌐 Translations 
-<a href="https://hosted.weblate.org/engage/fladder/">
-<img src="https://hosted.weblate.org/widget/fladder/fladder/multi-auto.svg" alt="Translation status" />
-</a>
-
-Thank you for helping to make this project better! 🙌
-
-
-## Credits
-
-This software uses the following open source packages:
-- [Flutter](https://flutter.dev/)
-
-## License
-
-This project is licensed under the GNU General Public License v3.0. More information about the license can be found in [this file](https://github.com/DonutWare/Fladder/blob/develop/LICENSE).
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for details.
