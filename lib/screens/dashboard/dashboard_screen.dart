@@ -5,6 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:iconsax_plus/iconsax_plus.dart';
+
+import 'package:fladder/widgets/cast/cast_relay_sheet.dart';
+import 'package:fladder/widgets/syncplay/syncplay_button.dart';
 
 import 'package:fladder/jellyfin/jellyfin_open_api.enums.swagger.dart';
 import 'package:fladder/jellyfin/jellyfin_open_api.swagger.dart';
@@ -218,11 +222,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
               },
               if (AdaptiveLayout.of(context).isDesktop)
-                const SliverToBoxAdapter(
+                SliverToBoxAdapter(
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      PosterSizeWidget(),
+                      const SyncPlayButton(),
+                      IconButton(
+                        tooltip: 'Google Cast Relay Server',
+                        onPressed: () => showCastRelaySheet(context),
+                        icon: const Icon(IconsaxPlusLinear.mirroring_screen),
+                      ),
+                      const PosterSizeWidget(),
                     ],
                   ),
                 ),

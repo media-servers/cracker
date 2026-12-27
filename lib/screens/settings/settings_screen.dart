@@ -20,7 +20,6 @@ import 'package:fladder/util/localization_helper.dart';
 import 'package:fladder/util/theme_extensions.dart';
 import 'package:fladder/util/window_actions.dart';
 import 'package:fladder/widgets/shared/tab_back_gesture.dart';
-import 'package:fladder/widgets/syncplay/syncplay_group_sheet.dart';
 
 @RoutePage()
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -152,13 +151,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               selected: containsRoute(const ClientSettingsRoute()),
               icon: deviceIcon,
               onTap: () => navigateTo(const ClientSettingsRoute()),
-            ),
-            SettingsListTile(
-              label: const Text('SyncPlay'),
-              subLabel: const Text('Watch together in sync across devices'),
-              selected: false,
-              icon: IconsaxPlusLinear.people,
-              onTap: () => showSyncPlayGroupSheet(context),
             ),
             if (isAdmin) ...[
               SettingsListTile(

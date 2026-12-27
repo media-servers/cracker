@@ -48,16 +48,19 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(syncPlayProvider);
+    final groups = ref.watch(syncPlayGroupsProvider);
+    final loading = ref.watch(syncPlayLoadingProvider);
+    final error = ref.watch(syncPlayErrorProvider);
+    final pingMs = ref.watch(syncPlayPingMsProvider);
     final notifier = ref.read(syncPlayProvider.notifier);
     final theme = Theme.of(context);
-    final active = state.activeGroup;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.7,
-        maxChildSize: 0.92,
+        initialChildSize: 0.72,
+        maxChildSize: 0.94,
         builder: (ctx, scrollCtrl) => Column(
           children: [
             Padding(
@@ -69,10 +72,10 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                   Expanded(
                     child: Text('SyncPlay', style: theme.textTheme.titleLarge),
                   ),
-                  if (state.lastPingMs != null)
+                  if (pingMs > 0)
                     Chip(
                       visualDensity: VisualDensity.compact,
-                      label: Text('${state.lastPingMs} ms'),
+                      label: Text('$pingMs ms'),
                     ),
                   IconButton(
                     tooltip: 'Refresh groups',
@@ -82,27 +85,27 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                 ],
               ),
             ),
-            if (state.loading) const LinearProgressIndicator(),
+            if (loading) const LinearProgressIndicator(),
             const Divider(height: 1),
             Expanded(
               child: ListView(
                 controller: scrollCtrl,
                 padding: const EdgeInsets.all(16),
                 children: [
-                  if (state.error != null) ...[
+                  if (error != null) ...[
                     Card(
                       color: theme.colorScheme.errorContainer,
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Text(
-                          state.error!,
+                          error,
                           style: TextStyle(color: theme.colorScheme.onErrorContainer),
                         ),
                       ),
                     ),
                     const SizedBox(height: 12),
                   ],
-                  if (active != null) ...[
+                  if (state.isInGroup) ...[
                     Card(
                       color: theme.colorScheme.primaryContainer.withAlpha(110),
                       child: Padding(
@@ -114,31 +117,30 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    active.groupName ?? 'Active Group',
+                                    state.groupName ?? 'Active Group',
                                     style: theme.textTheme.titleMedium,
                                   ),
                                 ),
-                                if (active.state?.value != null)
-                                  Chip(
-                                    visualDensity: VisualDensity.compact,
-                                    label: Text(active.state!.value!),
-                                  ),
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(state.groupState.name),
+                                ),
                               ],
                             ),
-                            if ((active.participants ?? []).isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'Participants: ${active.participants!.join(', ')}',
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ],
-                            if (state.lastCommand != null) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                state.lastCommand!,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
+                            if (state.participants.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: state.participants
+                                    .map(
+                                      (p) => Chip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: const Icon(IconsaxPlusLinear.user, size: 14),
+                                        label: Text(p),
+                                      ),
+                                    )
+                                    .toList(),
                               ),
                             ],
                             const SizedBox(height: 12),
@@ -147,27 +149,27 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                               runSpacing: 8,
                               children: [
                                 FilledButton.tonalIcon(
-                                  onPressed: notifier.previousItem,
+                                  onPressed: notifier.requestPreviousItem,
                                   icon: const Icon(IconsaxPlusLinear.previous),
                                   label: const Text('Prev'),
                                 ),
                                 FilledButton.icon(
-                                  onPressed: notifier.unpause,
+                                  onPressed: notifier.requestPlay,
                                   icon: const Icon(IconsaxPlusLinear.play),
                                   label: const Text('Play'),
                                 ),
                                 FilledButton.tonalIcon(
-                                  onPressed: notifier.pause,
+                                  onPressed: notifier.requestPause,
                                   icon: const Icon(IconsaxPlusLinear.pause),
                                   label: const Text('Pause'),
                                 ),
                                 FilledButton.tonalIcon(
-                                  onPressed: notifier.nextItem,
+                                  onPressed: notifier.requestNextItem,
                                   icon: const Icon(IconsaxPlusLinear.next),
                                   label: const Text('Next'),
                                 ),
                                 OutlinedButton.icon(
-                                  onPressed: notifier.stop,
+                                  onPressed: notifier.requestStop,
                                   icon: const Icon(IconsaxPlusLinear.stop),
                                   label: const Text('Stop'),
                                 ),
@@ -184,7 +186,6 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                     ),
                     const SizedBox(height: 12),
                   ],
-                  // Create Group
                   Row(
                     children: [
                       Expanded(
@@ -207,16 +208,16 @@ class _SyncPlayGroupSheetState extends ConsumerState<SyncPlayGroupSheet> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Text('Available Groups (${state.groups.length})', style: theme.textTheme.titleMedium),
+                  Text('Available Groups (${groups.length})', style: theme.textTheme.titleMedium),
                   const SizedBox(height: 8),
-                  if (state.groups.isEmpty)
+                  if (groups.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 16),
                       child: Center(child: Text('No active SyncPlay groups on this server.')),
                     )
                   else
-                    ...state.groups.map((group) {
-                      final isCurrent = active?.groupId != null && active?.groupId == group.groupId;
+                    ...groups.map((group) {
+                      final isCurrent = state.groupId != null && state.groupId == group.groupId;
                       final count = group.participants?.length ?? 0;
                       return Card(
                         margin: const EdgeInsets.only(bottom: 8),

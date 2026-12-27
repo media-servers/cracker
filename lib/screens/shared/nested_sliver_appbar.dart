@@ -4,7 +4,9 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 
+import 'package:fladder/widgets/cast/cast_relay_sheet.dart';
 import 'package:fladder/widgets/navigation_scaffold/components/settings_user_icon.dart';
+import 'package:fladder/widgets/syncplay/syncplay_button.dart';
 
 class NestedSliverAppBar extends ConsumerWidget {
   final BuildContext parent;
@@ -44,7 +46,7 @@ class NestedSliverAppBar extends ConsumerWidget {
               height: 50,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
+                spacing: 8,
                 children: [
                   AspectRatio(
                     aspectRatio: 1.0,
@@ -56,6 +58,13 @@ class NestedSliverAppBar extends ConsumerWidget {
                     ),
                   ),
                   const Spacer(),
+                  const SyncPlayButton(),
+                  IconButton.filledTonal(
+                    style: buttonStyle,
+                    tooltip: 'Google Cast Relay Server',
+                    onPressed: () => showCastRelaySheet(context),
+                    icon: const Icon(IconsaxPlusLinear.mirroring_screen),
+                  ),
                   const SettingsUserIcon()
                 ],
               ),
