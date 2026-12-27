@@ -46,18 +46,6 @@
                 <data android:scheme="cracker" />
                 <data android:scheme="fladder" />
             </intent-filter>
-            <!-- Android 12+ Open by default: concrete hosts required (wildcard host="*" is ignored by the OS) -->
-            <intent-filter android:autoVerify="false">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:host="localhost" />
-                <data android:host="*.local" />
-                <data android:host="*.ts.net" />
-                <data android:pathPrefix="/" />
-            </intent-filter>
         </activity>
 
         <activity android:name=".VideoPlayerActivity" android:theme="@style/Theme.AppCompat.NoActionBar" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode" android:hardwareAccelerated="true" android:supportsPictureInPicture="true" android:windowSoftInputMode="adjustResize" android:launchMode="singleTop" android:exported="true" />

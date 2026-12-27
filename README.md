@@ -14,6 +14,7 @@
   <a href="#syncplay">SyncPlay</a> ·
   <a href="#server-admin-dashboard">Admin Dashboard</a> ·
   <a href="#building-from-source">Building</a> ·
+  <a href="https://github.com/sponsors/media-servers">♡ Sponsor</a> ·
   <a href="#license">License</a>
 </p>
 

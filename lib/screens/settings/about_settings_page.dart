@@ -12,9 +12,6 @@ import 'package:fladder/screens/shared/fladder_icon.dart';
 import 'package:fladder/screens/shared/fladder_logo.dart';
 import 'package:fladder/screens/shared/media/external_urls.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
-import 'package:fladder/providers/api_provider.dart';
 import 'package:fladder/util/application_info.dart';
 import 'package:fladder/util/list_padding.dart';
 import 'package:fladder/util/localization_helper.dart';
@@ -79,7 +76,6 @@ class AboutSettingsPage extends ConsumerWidget {
           ),
         ),
         const _SocialsSection(),
-        const _DefaultLinksSection(),
         const _SponsorsSection(),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -230,129 +226,6 @@ class _SponsorsSection extends StatelessWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-class _DefaultLinksSection extends ConsumerStatefulWidget {
-  const _DefaultLinksSection();
-
-  @override
-  ConsumerState<_DefaultLinksSection> createState() => _DefaultLinksSectionState();
-}
-
-class _DefaultLinksSectionState extends ConsumerState<_DefaultLinksSection> {
-  static const _prefsKey = 'cracker_default_link_hosts';
-  final _hostCtrl = TextEditingController();
-  List<String> _hosts = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadHosts();
-  }
-
-  @override
-  void dispose() {
-    _hostCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadHosts() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() => _hosts = prefs.getStringList(_prefsKey) ?? const []);
-  }
-
-  Future<void> _addHost() async {
-    final raw = _hostCtrl.text.trim().replaceAll(RegExp(r'^https?://'), '').replaceAll(RegExp(r'/.*$'), '');
-    if (raw.isEmpty || _hosts.contains(raw)) return;
-    final updated = [..._hosts, raw];
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_prefsKey, updated);
-    if (!mounted) return;
-    setState(() {
-      _hosts = updated;
-      _hostCtrl.clear();
-    });
-  }
-
-  Future<void> _removeHost(String host) async {
-    final updated = _hosts.where((h) => h != host).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_prefsKey, updated);
-    if (!mounted) return;
-    setState(() => _hosts = updated);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final serverUrl = ref.watch(serverUrlProvider);
-    final serverHost = serverUrl != null ? Uri.tryParse(serverUrl)?.host : null;
-    final allHosts = {
-      if (serverHost != null && serverHost.isNotEmpty) serverHost,
-      ..._hosts,
-    }.toList();
-    final theme = Theme.of(context);
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 520),
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Open by Default (Links)', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 4),
-              Text(
-                'Add your Jellyfin domains here and enable them under Android App Info → Open by default.',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _hostCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Domain or IP (e.g. jellyfin.example.com)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      onSubmitted: (_) => _addHost(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
-                    onPressed: _addHost,
-                    icon: const Icon(IconsaxPlusLinear.add, size: 18),
-                    label: const Text('Add'),
-                  ),
-                ],
-              ),
-              if (allHosts.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: allHosts.map((host) {
-                    final isCurrentServer = host == serverHost && !_hosts.contains(host);
-                    return InputChip(
-                      avatar: Icon(
-                        isCurrentServer ? IconsaxPlusLinear.link : IconsaxPlusLinear.global,
-                        size: 16,
-                      ),
-                      label: Text(host),
-                      onDeleted: _hosts.contains(host) ? () => _removeHost(host) : null,
-                    );
-                  }).toList(),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
