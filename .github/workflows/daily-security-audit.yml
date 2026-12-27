@@ -1,0 +1,96 @@
+name: Daily Security Audit
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  audit-and-upgrade:
+    name: Dependency Security Audit & Safe Upgrade
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.commit.outputs.updated }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Flutter version from .fvmrc
+        run: |
+          if [ -f .fvmrc ]; then
+            FLUTTER_VERSION=$(jq -r '.flutter // "stable"' .fvmrc)
+          else
+            FLUTTER_VERSION="stable"
+          fi
+          echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run pub outdated & osv-scanner audit
+        run: |
+          {
+            echo "## Daily Security Audit Summary"
+            echo ""
+            echo "### \`flutter pub outdated\`"
+            echo '```'
+            flutter pub outdated || true
+            echo '```'
+            echo ""
+            echo "### OSV / Dependency Audit"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if dart pub audit >/tmp/dart_audit.txt 2>&1; then
+            cat /tmp/dart_audit.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            curl -sSfL https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64 -o /tmp/osv-scanner || true
+            if [ -f /tmp/osv-scanner ]; then
+              chmod +x /tmp/osv-scanner
+              /tmp/osv-scanner --lockfile=pubspec.lock >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+            else
+              cat /tmp/dart_audit.txt >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply safe patch/minor upgrades
+        run: |
+          flutter pub upgrade --tighten
+
+      - name: Verify analyze & tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Commit & push updated pubspec files
+        id: commit
+        run: |
+          if git diff --quiet pubspec.yaml pubspec.lock; then
+            echo "No dependency changes to commit."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add pubspec.yaml pubspec.lock
+            git commit -m "chore(deps): daily security audit & safe upgrade"
+            git push origin HEAD:main
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  trigger-build:
+    name: Trigger Android Release Build
+    needs: audit-and-upgrade
+    if: needs.audit-and-upgrade.outputs.updated == 'true'
+    uses: ./.github/workflows/android-build.yml
+    permissions:
+      contents: write
