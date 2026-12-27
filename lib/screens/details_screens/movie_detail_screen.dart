@@ -119,7 +119,7 @@ class _ItemDetailScreenState extends ConsumerState<MovieDetailScreen> {
                     ),
                     SelectableIconButton(
                       refreshOnEnd: false,
-                      onPressed: () async => showCastRelaySheet(detailsContext),
+                      onPressed: () async => showCastRelaySheet(detailsContext, item: details),
                       selected: false,
                       icon: IconsaxPlusLinear.mirroring_screen,
                     ),

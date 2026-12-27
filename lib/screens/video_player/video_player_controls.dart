@@ -367,15 +367,30 @@ class _DesktopControlsState extends ConsumerState<DesktopControls> {
                             ),
                           ],
                         ),
-                      ),
-                    if (initInputDevice == InputDevice.touch)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Tooltip(
+                      )
+                    else
+                      const Spacer(),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 4,
+                      children: [
+                        Tooltip(
+                          message: 'Cast Relay',
+                          child: IconButton(
+                            onPressed: () => showCastRelaySheet(context, item: currentItem),
+                            icon: const Icon(IconsaxPlusLinear.mirroring_screen),
+                          ),
+                        ),
+                        if (initInputDevice == InputDevice.touch)
+                          Tooltip(
                             message: context.localized.stop,
                             child: IconButton(
-                                onPressed: () => closePlayer(), icon: const Icon(IconsaxPlusLinear.close_square))),
-                      ),
+                              onPressed: () => closePlayer(),
+                              icon: const Icon(IconsaxPlusLinear.close_square),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -428,11 +443,6 @@ class _DesktopControlsState extends ConsumerState<DesktopControls> {
                         IconButton(
                             onPressed: () => showVideoPlayerOptions(context, () => minimizePlayer(context)),
                             icon: const Icon(IconsaxPlusLinear.more)),
-                        IconButton(
-                          tooltip: 'Google Cast Relay Server',
-                          onPressed: () => showCastRelaySheet(context),
-                          icon: const Icon(IconsaxPlusLinear.mirroring_screen),
-                        ),
                         if (pipPlatformSupported && MediaQuery.orientationOf(context) == Orientation.landscape)
                           IconButton(
                             tooltip: context.localized.pictureInPictureTitle,
