@@ -35,7 +35,9 @@ class LocalMediaProxy {
   /// Upstream for the `/art.jpg` route: the picture a renderer shows beside
   /// what it plays. Null when there is none.
   String? artUpstreamUrl;
-  final HttpClient _client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  HttpClient? _client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+
+  HttpClient get _httpClient => _client ??= (HttpClient()..connectionTimeout = const Duration(seconds: 15));
 
   /// Content type discovered from the upstream (used for DIDL metadata).
   String contentType = 'video/mp4';
@@ -121,7 +123,7 @@ class LocalMediaProxy {
   /// Learns the upstream content type (and warms the connection) via a HEAD.
   Future<void> _probe(String url) async {
     try {
-      final request = await _client.openUrl('HEAD', Uri.parse(url));
+      final request = await _httpClient.openUrl('HEAD', Uri.parse(url));
       final response = await request.close();
       final type = response.headers.contentType?.value;
       if (type != null && type.isNotEmpty) contentType = type;
@@ -188,7 +190,7 @@ class LocalMediaProxy {
         if (own != null) {
           raw = own;
         } else {
-          final upstreamReq = await _client.getUrl(Uri.parse(upstream));
+          final upstreamReq = await _httpClient.getUrl(Uri.parse(upstream));
           final upstreamResp = await upstreamReq.close();
           raw = await upstreamResp.transform(const Utf8Decoder(allowMalformed: true)).join();
         }
@@ -215,7 +217,7 @@ class LocalMediaProxy {
     _log.fine('${request.method} from ${request.connectionInfo?.remoteAddress.address} range=${range ?? '-'}');
 
     try {
-      final upstreamReq = await _client.openUrl(request.method, Uri.parse(upstream));
+      final upstreamReq = await _httpClient.openUrl(request.method, Uri.parse(upstream));
       if (range != null) upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
       final upstreamResp = await upstreamReq.close();
 
@@ -276,8 +278,9 @@ class LocalMediaProxy {
       await server?.close(force: true);
     } catch (_) {}
     try {
-      _client.close(force: true);
+      _client?.close(force: true);
     } catch (_) {}
+    _client = null;
     _log.info('Local media proxy stopped');
   }
 

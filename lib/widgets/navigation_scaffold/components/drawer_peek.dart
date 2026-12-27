@@ -119,10 +119,10 @@ class DrawerEdgeBlocker extends StatelessWidget {
     final isRtl = Directionality.of(context) == TextDirection.rtl;
     return PositionedDirectional(
       start: 0,
-      top: 0,
+      top: padding.top + 80,
       bottom: 0,
       width: DrawerPeek.edgeWidth + (isRtl ? padding.right : padding.left),
-      child: const Listener(behavior: HitTestBehavior.opaque),
+      child: const Listener(behavior: HitTestBehavior.translucent),
     );
   }
 }
