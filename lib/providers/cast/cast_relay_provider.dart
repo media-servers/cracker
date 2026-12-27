@@ -342,13 +342,42 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     }
   }
 
+  Future<({String? wifiLanIp, String? defaultNetworkIp, bool hasVpn, bool wifiBound})> _getNetworkInfo() async {
+    if (!Platform.isAndroid) {
+      return (wifiLanIp: null, defaultNetworkIp: null, hasVpn: false, wifiBound: false);
+    }
+    try {
+      final raw = await _discoveryChannel.invokeMapMethod<String, dynamic>('getNetworkInfo');
+      final wifiLanIp = raw?['wifiLanIp'] as String?;
+      final defaultNetworkIp = raw?['defaultNetworkIp'] as String?;
+      final hasVpn = raw?['hasVpn'] == true;
+      final wifiBound = raw?['wifiBound'] == true;
+      debugPrint(
+        '[CastDiscovery] Network split: default/fetchIp=$defaultNetworkIp (vpn=$hasVpn), '
+        'wifiLanIp=$wifiLanIp (wifiBound=$wifiBound)',
+      );
+      return (
+        wifiLanIp: wifiLanIp,
+        defaultNetworkIp: defaultNetworkIp,
+        hasVpn: hasVpn,
+        wifiBound: wifiBound,
+      );
+    } catch (e) {
+      debugPrint('[CastDiscovery] getNetworkInfo failed: $e');
+      return (wifiLanIp: null, defaultNetworkIp: null, hasVpn: false, wifiBound: false);
+    }
+  }
+
   /// Discovers Google Cast (`_googlecast._tcp.local`), Fire TV / DIAL
   /// (`urn:dial-multiscreen-org:service:dial:1`, `device:dial:1`), and
   /// DLNA/UPnP (`MediaRenderer:1`, `ssdp:all`) receivers in parallel.
+  ///
+  /// On Android, sockets are bound per-socket to the physical Wi-Fi `Network`
+  /// (`TRANSPORT_WIFI` + `NET_CAPABILITY_NOT_VPN`) so Tailscale VPN stays active
+  /// for remote media fetches.
   Future<void> scanReceivers({Duration timeout = const Duration(seconds: 5)}) async {
     _stopScan();
     state = state.copyWith(scanning: true);
-    await _acquireMulticastLock();
 
     final found = <String, CastReceiver>{};
     final enrichedUrls = <String>{};
@@ -382,6 +411,95 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         state = state.copyWith(receivers: list);
       }
     }
+
+    void handleSsdpPacket(String text, String remoteIp, int remotePort) {
+      debugPrint(
+        '[CastDiscovery] SSDP raw response from $remoteIp:$remotePort:\n$text',
+      );
+      final receiver = parseSsdpResponse(text, remoteAddress: remoteIp);
+      if (receiver == null) {
+        debugPrint('[CastDiscovery] Ignored non-media SSDP response from $remoteIp');
+        return;
+      }
+
+      // Preserve richer existing entry if we already enriched this host/port.
+      final existing = found[receiver.id];
+      if (existing == null) {
+        found[receiver.id] = receiver;
+        debugPrint(
+          '[CastDiscovery] Added ${receiver.kindLabel} receiver: ${receiver.name} (${receiver.host}:${receiver.port})',
+        );
+        rebuild();
+      } else if (existing.kind == CastReceiverKind.dlna && receiver.kind == CastReceiverKind.dial) {
+        found[receiver.id] = receiver;
+        rebuild();
+      }
+
+      final loc = receiver.locationUrl;
+      if (loc != null && loc.isNotEmpty && enrichedUrls.add(loc)) {
+        unawaited(_enrichFromLocationXml(receiver, (updated) {
+          // Remove older dlna key if XML upgraded it to dial.
+          if (updated.kind != receiver.kind) {
+            found.remove(receiver.id);
+          }
+          found[updated.id] = updated;
+          rebuild();
+        }));
+      }
+    }
+
+    if (Platform.isAndroid) {
+      await _getNetworkInfo();
+      final query = _buildMdnsPtrQuery('_googlecast._tcp.local');
+      final timeoutMs = timeout.inMilliseconds;
+
+      final ssdpFuture = _discoveryChannel.invokeListMethod<dynamic>('scanSsdpOnWifi', {
+        'targets': ssdpSearchTargets,
+        'timeoutMs': timeoutMs,
+      }).then((items) {
+        if (items == null) return;
+        for (final item in items) {
+          if (item is Map) {
+            final raw = item['raw'] as String? ?? '';
+            final remoteAddress = item['remoteAddress'] as String? ?? '';
+            final remotePort = (item['remotePort'] as num?)?.toInt() ?? 1900;
+            if (raw.isNotEmpty) {
+              handleSsdpPacket(raw, remoteAddress, remotePort);
+            }
+          }
+        }
+      }).catchError((Object e) {
+        debugPrint('[CastDiscovery] Android Wi-Fi SSDP scan error: $e');
+      });
+
+      final mdnsFuture = _discoveryChannel.invokeListMethod<dynamic>('scanMdnsOnWifi', {
+        'queryBytes': query,
+        'timeoutMs': timeoutMs,
+      }).then((items) {
+        if (items == null) return;
+        for (final item in items) {
+          if (item is Map) {
+            final data = item['data'];
+            final bytes = data is Uint8List
+                ? data
+                : (data is List ? Uint8List.fromList(data.cast<int>()) : null);
+            if (bytes != null && bytes.length >= 12) {
+              _parseMdnsPacket(bytes, srvPorts, srvTargets, targetIps, txtNames, txtModels);
+              rebuild();
+            }
+          }
+        }
+      }).catchError((Object e) {
+        debugPrint('[CastDiscovery] Android Wi-Fi mDNS scan error: $e');
+      });
+
+      await Future.wait([ssdpFuture, mdnsFuture]);
+      if (mounted) state = state.copyWith(scanning: false);
+      return;
+    }
+
+    // Non-Android fallback: pure-Dart RawDatagramSocket mDNS + SSDP scan.
+    await _acquireMulticastLock();
 
     // 1. mDNS scan for Google Cast / Android TV / Chromecast
     try {
@@ -426,40 +544,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         final dg = socket.receive();
         if (dg == null) return;
         final text = utf8.decode(dg.data, allowMalformed: true);
-        debugPrint(
-          '[CastDiscovery] SSDP raw response from ${dg.address.address}:${dg.port}:\n$text',
-        );
-
-        final receiver = parseSsdpResponse(text, remoteAddress: dg.address.address);
-        if (receiver == null) {
-          debugPrint('[CastDiscovery] Ignored non-media SSDP response from ${dg.address.address}');
-          return;
-        }
-
-        // Preserve richer existing entry if we already enriched this host/port.
-        final existing = found[receiver.id];
-        if (existing == null) {
-          found[receiver.id] = receiver;
-          debugPrint(
-            '[CastDiscovery] Added ${receiver.kindLabel} receiver: ${receiver.name} (${receiver.host}:${receiver.port})',
-          );
-          rebuild();
-        } else if (existing.kind == CastReceiverKind.dlna && receiver.kind == CastReceiverKind.dial) {
-          found[receiver.id] = receiver;
-          rebuild();
-        }
-
-        final loc = receiver.locationUrl;
-        if (loc != null && loc.isNotEmpty && enrichedUrls.add(loc)) {
-          unawaited(_enrichFromLocationXml(receiver, (updated) {
-            // Remove older dlna key if XML upgraded it to dial.
-            if (updated.kind != receiver.kind) {
-              found.remove(receiver.id);
-            }
-            found[updated.id] = updated;
-            rebuild();
-          }));
-        }
+        handleSsdpPacket(text, dg.address.address, dg.port);
       });
 
       void sendSsdpBurst() {
@@ -507,10 +592,12 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     _proxy.subtitleUpstreamUrl =
         subtitleUpstreamUrl?.trim().isNotEmpty == true ? subtitleUpstreamUrl!.trim() : null;
     try {
+      final netInfo = await _getNetworkInfo();
       final url = await _proxy.start(
         trimmed,
         rendererHost: rendererHost?.trim().isNotEmpty == true ? rendererHost!.trim() : null,
         rendererPort: rendererPort,
+        preferredLanIp: netInfo.wifiLanIp,
       );
       if (url == null) {
         state = state.copyWith(
@@ -519,6 +606,10 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         );
         return null;
       }
+      debugPrint(
+        '[CastDiscovery] Relay ready: advertisedUrl=$url (wifiLanIp=${netInfo.wifiLanIp}, '
+        'default/fetchIp=${netInfo.defaultNetworkIp})',
+      );
       final vttUrl = _proxy.subtitleUpstreamUrl != null ? _proxy.vttUrlFor(Uri.parse(url)) : null;
       state = state.copyWith(
         isRunning: true,

@@ -13,7 +13,6 @@ import VideoPlayerListenerCallback
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.net.Uri
@@ -26,6 +25,7 @@ import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.cheesy.cracker.cast.WifiDiscoveryHelper
 import com.cheesy.cracker.objects.PlayerSettingsObject
 import com.cheesy.cracker.objects.TranslationsMessenger
 import com.cheesy.cracker.objects.VideoPlayerObject
@@ -41,10 +41,13 @@ class WallpaperFileProvider : FileProvider()
 class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private lateinit var videoPlayerLauncher: ActivityResultLauncher<Intent>
     private var videoPlayerCallback: ((Result<StartResult>) -> Unit)? = null
-    private var multicastLock: WifiManager.MulticastLock? = null
+    private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        wifiDiscoveryHelper = WifiDiscoveryHelper(applicationContext)
+        wifiDiscoveryHelper.start()
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -52,32 +55,36 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "acquireMulticastLock" -> {
-                    try {
-                        val wifiManager =
-                            applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                        if (wifiManager == null) {
-                            result.success(false)
-                            return@setMethodCallHandler
-                        }
-                        if (multicastLock == null) {
-                            multicastLock = wifiManager
-                                .createMulticastLock("cracker_ssdp_mdns_lock")
-                                .apply { setReferenceCounted(false) }
-                        }
-                        if (multicastLock?.isHeld == false) {
-                            multicastLock?.acquire()
-                            Log.d("CastDiscovery", "WifiManager.MulticastLock acquired")
-                        }
-                        result.success(multicastLock?.isHeld == true)
-                    } catch (e: Exception) {
-                        Log.w("CastDiscovery", "Failed to acquire MulticastLock: ${e.message}")
-                        result.success(false)
-                    }
+                    result.success(wifiDiscoveryHelper.acquireMulticastLock())
                 }
 
                 "releaseMulticastLock" -> {
-                    releaseMulticastLock()
+                    wifiDiscoveryHelper.releaseMulticastLock()
                     result.success(true)
+                }
+
+                "getNetworkInfo" -> {
+                    result.success(wifiDiscoveryHelper.getNetworkInfo())
+                }
+
+                "scanSsdpOnWifi" -> {
+                    val targets = call.argument<List<String>>("targets") ?: emptyList()
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
+                    wifiDiscoveryHelper.scanSsdpOnWifi(targets, timeoutMs) { responses ->
+                        runOnUiThread { result.success(responses) }
+                    }
+                }
+
+                "scanMdnsOnWifi" -> {
+                    val queryBytes = call.argument<ByteArray>("queryBytes")
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
+                    if (queryBytes == null) {
+                        result.success(emptyList<Map<String, Any>>())
+                    } else {
+                        wifiDiscoveryHelper.scanMdnsOnWifi(queryBytes, timeoutMs) { packets ->
+                            runOnUiThread { result.success(packets) }
+                        }
+                    }
                 }
 
                 "openCastSettings" -> {
@@ -164,19 +171,10 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     }
 
     override fun onDestroy() {
-        releaseMulticastLock()
-        super.onDestroy()
-    }
-
-    private fun releaseMulticastLock() {
-        try {
-            if (multicastLock?.isHeld == true) {
-                multicastLock?.release()
-                Log.d("CastDiscovery", "WifiManager.MulticastLock released")
-            }
-        } catch (e: Exception) {
-            Log.w("CastDiscovery", "Failed to release MulticastLock: ${e.message}")
+        if (::wifiDiscoveryHelper.isInitialized) {
+            wifiDiscoveryHelper.stop()
         }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

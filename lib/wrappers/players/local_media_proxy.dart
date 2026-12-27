@@ -83,7 +83,15 @@ class LocalMediaProxy {
   /// (Ethernet + Wi-Fi + VPN) the proxy URL must use the local IP on the *same*
   /// subnet, or the renderer can't reach it ("device no longer connected").
   /// With its [rendererPort] too, one outside that subnet is found by trying.
-  Future<String?> start(String upstreamUrl, {String? rendererHost, int? rendererPort}) async {
+  /// [preferredLanIp] is the physical Wi-Fi IPv4 address (e.g. `192.168.x.x`)
+  /// obtained from Android's `TRANSPORT_WIFI` + `NET_CAPABILITY_NOT_VPN` network
+  /// so Tailscale (`100.x.x.x`) is never advertised to LAN TV/Fire TV receivers.
+  Future<String?> start(
+    String upstreamUrl, {
+    String? rendererHost,
+    int? rendererPort,
+    String? preferredLanIp,
+  }) async {
     _upstreamUrl = upstreamUrl;
     // Not the previous item's, should this one's not be learned.
     contentType = 'video/mp4';
@@ -92,7 +100,11 @@ class LocalMediaProxy {
     final results = await Future.wait<Object?>([
       _probe(upstreamUrl),
       _server != null ? Future.value(_server) : _bind(),
-      _localIp(rendererHost: rendererHost, rendererPort: rendererPort),
+      _localIp(
+        rendererHost: rendererHost,
+        rendererPort: rendererPort,
+        preferredLanIp: preferredLanIp,
+      ),
     ]);
     _server ??= results[1] as HttpServer?;
     final server = _server;
@@ -284,10 +296,60 @@ class LocalMediaProxy {
     _log.info('Local media proxy stopped');
   }
 
+  /// Returns true if [ip] is in Tailscale's CGNAT range (`100.64.0.0/10`).
+  static bool isTailscaleIp(String ip) {
+    final parts = ip.split('.');
+    if (parts.length != 4) return false;
+    final first = int.tryParse(parts[0]);
+    final second = int.tryParse(parts[1]);
+    return first == 100 && second != null && second >= 64 && second <= 127;
+  }
+
   /// Picks the local IPv4 the renderer can actually reach. On a multi-homed
-  /// machine this matters: prefer an address on the **same /24 subnet** as
-  /// [rendererHost] (the right NIC), then any private LAN address, then any.
-  static Future<String?> _localIp({String? rendererHost, int? rendererPort}) async {
+  /// machine (Wi-Fi + Tailscale VPN) this matters: prefer [preferredLanIp]
+  /// (from Android's physical `TRANSPORT_WIFI` + `NOT_VPN` network), then a
+  /// non-Tailscale address on the **same /24 subnet** as [rendererHost], then
+  /// any private LAN address, never preferring Tailscale (`100.64.0.0/10`).
+  static String? selectRelayIp(
+    List<String> candidates, {
+    String? rendererHost,
+    String? preferredLanIp,
+  }) {
+    final cleanedPreferred = preferredLanIp?.trim();
+    if (cleanedPreferred != null &&
+        cleanedPreferred.isNotEmpty &&
+        !isTailscaleIp(cleanedPreferred)) {
+      return cleanedPreferred;
+    }
+
+    final lanCandidates = candidates.where((ip) => !isTailscaleIp(ip)).toList();
+
+    final rendererPrefix = _slash24(rendererHost);
+    if (rendererPrefix != null) {
+      for (final ip in lanCandidates) {
+        if (_slash24(ip) == rendererPrefix) return ip;
+      }
+    }
+
+    for (final ip in lanCandidates) {
+      if (_isPrivate(ip)) return ip;
+    }
+    return lanCandidates.isNotEmpty ? lanCandidates.first : (candidates.isNotEmpty ? candidates.first : null);
+  }
+
+  static Future<String?> _localIp({
+    String? rendererHost,
+    int? rendererPort,
+    String? preferredLanIp,
+  }) async {
+    final cleanedPreferred = preferredLanIp?.trim();
+    if (cleanedPreferred != null &&
+        cleanedPreferred.isNotEmpty &&
+        !isTailscaleIp(cleanedPreferred)) {
+      _log.info('Proxy using physical Wi-Fi LAN IP $cleanedPreferred (Tailscale excluded)');
+      return cleanedPreferred;
+    }
+
     try {
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
@@ -295,7 +357,10 @@ class LocalMediaProxy {
       );
       final candidates = [
         for (final iface in interfaces)
-          for (final addr in iface.addresses) addr.address,
+          if (!iface.name.toLowerCase().contains('tun') &&
+              !iface.name.toLowerCase().contains('tailscale'))
+            for (final addr in iface.addresses)
+              if (!isTailscaleIp(addr.address)) addr.address,
       ];
 
       // Same-subnet match (the interface on the renderer's network).
@@ -307,7 +372,7 @@ class LocalMediaProxy {
             return ip;
           }
         }
-        // A network wider than a /24, a VPN or a virtual switch: the address a
+        // A network wider than a /24 or a virtual switch: the address a
         // connection to the renderer can leave from is the one it can reach.
         if (rendererPort != null) {
           final found = await Stream<String?>.fromFutures([
@@ -323,10 +388,7 @@ class LocalMediaProxy {
             'falling back to a private LAN address');
       }
 
-      for (final ip in candidates) {
-        if (_isPrivate(ip)) return ip;
-      }
-      return candidates.isNotEmpty ? candidates.first : null;
+      return selectRelayIp(candidates, rendererHost: rendererHost);
     } catch (error) {
       _log.warning('Could not determine local IP: $error');
     }

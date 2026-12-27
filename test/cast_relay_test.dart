@@ -141,4 +141,31 @@ void main() {
       expect(CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.1'), isNull);
     });
   });
+
+  group('LocalMediaProxy IP selection (Wi-Fi vs Tailscale)', () {
+    test('identifies Tailscale CGNAT addresses', () {
+      expect(LocalMediaProxy.isTailscaleIp('100.64.0.1'), isTrue);
+      expect(LocalMediaProxy.isTailscaleIp('100.101.202.5'), isTrue);
+      expect(LocalMediaProxy.isTailscaleIp('100.127.255.254'), isTrue);
+      expect(LocalMediaProxy.isTailscaleIp('100.63.255.254'), isFalse);
+      expect(LocalMediaProxy.isTailscaleIp('192.168.1.42'), isFalse);
+    });
+
+    test('prefers physical Wi-Fi preferredLanIp and ignores Tailscale IP', () {
+      expect(
+        LocalMediaProxy.selectRelayIp(
+          ['100.101.202.5', '192.168.1.25'],
+          preferredLanIp: '192.168.1.30',
+        ),
+        '192.168.1.30',
+      );
+      expect(
+        LocalMediaProxy.selectRelayIp(
+          ['100.101.202.5', '192.168.1.25'],
+          preferredLanIp: '100.99.88.77',
+        ),
+        '192.168.1.25',
+      );
+    });
+  });
 }
