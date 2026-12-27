@@ -1,0 +1,122 @@
+name: Android Release Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build & Sign Android APK (arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Flutter version from .fvmrc
+        run: |
+          if [ -f .fvmrc ]; then
+            FLUTTER_VERSION=$(jq -r '.flutter // "stable"' .fvmrc)
+          else
+            FLUTTER_VERSION="stable"
+          fi
+          echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Configure Android signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Using repository signing secrets..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            ALIAS="$KEY_ALIAS"
+            KEY_PASS="$KEY_PASSWORD"
+          else
+            echo "::warning::Signing secrets not set; generating a temporary release keystore."
+            STORE_PASS="cracker-temp-store"
+            ALIAS="cracker"
+            KEY_PASS="cracker-temp-key"
+            keytool -genkeypair -v \
+              -keystore android/app/keystore.jks \
+              -storetype JKS \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "$ALIAS" \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Cracker, OU=MediaServers, O=Cracker, L=NA, ST=NA, C=US"
+          fi
+          cat <<EOF > android/app/key.properties
+          storePassword=$STORE_PASS
+          keyPassword=$KEY_PASS
+          keyAlias=$ALIAS
+          storeFile=keystore.jks
+          EOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK (arm64)
+        run: flutter build apk --release --target-platform android-arm64 --flavor production
+
+      - name: Normalize APK output path
+        run: |
+          if [ ! -f build/app/outputs/flutter-apk/app-release.apk ] && [ -f build/app/outputs/flutter-apk/app-production-release.apk ]; then
+            cp build/app/outputs/flutter-apk/app-production-release.apk build/app/outputs/flutter-apk/app-release.apk
+          fi
+          ls -lh build/app/outputs/flutter-apk/
+
+      - name: Verify APK signature with apksigner
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cracker-android-arm64-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Attach APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
+            if [ -z "$TAG" ]; then
+              TAG="latest"
+            fi
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Cracker $TAG" --notes "Automated Cracker Android release build (arm64)."
+          fi
+          gh release upload "$TAG" build/app/outputs/flutter-apk/app-release.apk --clobber
