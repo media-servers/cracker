@@ -5,10 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'package:fladder/models/item_base_model.dart';
+import 'package:fladder/providers/api_provider.dart';
 import 'package:fladder/providers/items/episode_details_provider.dart';
 import 'package:fladder/providers/user_provider.dart';
+import 'package:fladder/widgets/cast/cast_relay_sheet.dart';
 import 'package:fladder/routes/auto_router.gr.dart';
 import 'package:fladder/screens/details_screens/components/media_stream_information.dart';
 import 'package:fladder/screens/details_screens/components/overview_header.dart';
@@ -125,6 +128,24 @@ class _ItemDetailScreenState extends ConsumerState<EpisodeDetailScreen> {
                       selected: episodeDetails.userData.played,
                       selectedIcon: IconsaxPlusBold.tick_circle,
                       icon: IconsaxPlusLinear.tick_circle,
+                    ),
+                    SelectableIconButton(
+                      refreshOnEnd: false,
+                      onPressed: () async => showCastRelaySheet(detailsContext, item: episodeDetails),
+                      selected: false,
+                      icon: IconsaxPlusLinear.mirroring_screen,
+                    ),
+                    SelectableIconButton(
+                      refreshOnEnd: false,
+                      onPressed: () async {
+                        final base = (ref.read(serverUrlProvider) ?? '').replaceAll(RegExp(r'/+$'), '');
+                        final link = base.isNotEmpty
+                            ? '$base/web/#/details?id=${episodeDetails.id}'
+                            : 'cracker://details?id=${episodeDetails.id}';
+                        await SharePlus.instance.share(ShareParams(text: link, subject: episodeDetails.name));
+                      },
+                      selected: false,
+                      icon: IconsaxPlusLinear.share,
                     ),
                     SelectableIconButton(
                       refreshOnEnd: false,
