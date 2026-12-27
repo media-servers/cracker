@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fladder/providers/cast/cast_relay_provider.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 void main() {
@@ -97,5 +98,47 @@ void main() {
       client.close(force: true);
       await upstream.close(force: true);
     }
+  });
+
+  group('CastRelayNotifier.parseSsdpResponse', () {
+    test('detects Amazon Fire TV Stick DIAL response', () {
+      const raw = 'HTTP/1.1 200 OK\r\n'
+          'CACHE-CONTROL: max-age=1800\r\n'
+          'LOCATION: http://192.168.1.42:8008/ssdp/device-desc.xml\r\n'
+          'SERVER: Linux/3.10.54+ UPnP/1.0 FireTV/1.0\r\n'
+          'ST: urn:dial-multiscreen-org:service:dial:1\r\n'
+          'USN: uuid:12345678-1234-1234-1234-1234567890ab::urn:dial-multiscreen-org:service:dial:1\r\n\r\n';
+
+      final r = CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.42');
+      expect(r, isNotNull);
+      expect(r!.kind, CastReceiverKind.dial);
+      expect(r.host, '192.168.1.42');
+      expect(r.port, 8008);
+      expect(r.manufacturer, 'Amazon');
+      expect(r.name, contains('Amazon Fire TV'));
+      expect(r.kindLabel, 'DIAL / Fire TV');
+      expect(r.locationUrl, 'http://192.168.1.42:8008/ssdp/device-desc.xml');
+    });
+
+    test('detects DLNA MediaRenderer response', () {
+      const raw = 'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.50:49152/description.xml\r\n'
+          'SERVER: UPnP/1.0 DLNADOC/1.50\r\n'
+          'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n';
+
+      final r = CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.50');
+      expect(r, isNotNull);
+      expect(r!.kind, CastReceiverKind.dlna);
+      expect(r.host, '192.168.1.50');
+      expect(r.port, 49152);
+    });
+
+    test('ignores router InternetGatewayDevice from ssdp:all', () {
+      const raw = 'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.1:5000/rootDesc.xml\r\n'
+          'ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n';
+
+      expect(CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.1'), isNull);
+    });
   });
 }

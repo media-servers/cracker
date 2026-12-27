@@ -11,7 +11,9 @@ import VideoPlayerApi
 import VideoPlayerControlsCallback
 import VideoPlayerListenerCallback
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.net.Uri
@@ -23,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 import com.cheesy.cracker.objects.PlayerSettingsObject
 import com.cheesy.cracker.objects.TranslationsMessenger
 import com.cheesy.cracker.objects.VideoPlayerObject
@@ -38,9 +41,61 @@ class WallpaperFileProvider : FileProvider()
 class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private lateinit var videoPlayerLauncher: ActivityResultLauncher<Intent>
     private var videoPlayerCallback: ((Result<StartResult>) -> Unit)? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.cheesy.cracker/cast_discovery"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "acquireMulticastLock" -> {
+                    try {
+                        val wifiManager =
+                            applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        if (wifiManager == null) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        if (multicastLock == null) {
+                            multicastLock = wifiManager
+                                .createMulticastLock("cracker_ssdp_mdns_lock")
+                                .apply { setReferenceCounted(false) }
+                        }
+                        if (multicastLock?.isHeld == false) {
+                            multicastLock?.acquire()
+                            Log.d("CastDiscovery", "WifiManager.MulticastLock acquired")
+                        }
+                        result.success(multicastLock?.isHeld == true)
+                    } catch (e: Exception) {
+                        Log.w("CastDiscovery", "Failed to acquire MulticastLock: ${e.message}")
+                        result.success(false)
+                    }
+                }
+
+                "releaseMulticastLock" -> {
+                    releaseMulticastLock()
+                    result.success(true)
+                }
+
+                "openCastSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_CAST_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.w("CastDiscovery", "Failed to open cast settings: ${e.message}")
+                        result.success(false)
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
 
         val videoPlayerHost = VideoPlayerObject
         NativeVideoActivity.setUp(
@@ -105,6 +160,22 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             VideoPlayerObject.implementation.player?.stop()
             VideoPlayerObject.implementation.player?.release()
             callback?.invoke(Result.success(startResult))
+        }
+    }
+
+    override fun onDestroy() {
+        releaseMulticastLock()
+        super.onDestroy()
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+                Log.d("CastDiscovery", "WifiManager.MulticastLock released")
+            }
+        } catch (e: Exception) {
+            Log.w("CastDiscovery", "Failed to release MulticastLock: ${e.message}")
         }
     }
 

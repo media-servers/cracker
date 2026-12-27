@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -215,6 +217,12 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
+                  if (Platform.isAndroid)
+                    IconButton(
+                      tooltip: 'Mirror via Android Cast / Miracast',
+                      icon: const Icon(IconsaxPlusLinear.screenmirroring, size: 18),
+                      onPressed: notifier.openSystemCastSettings,
+                    ),
                   IconButton(
                     tooltip: 'Rescan LAN',
                     icon: const Icon(IconsaxPlusLinear.refresh, size: 18),
@@ -227,8 +235,8 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Text(
                     state.scanning
-                        ? 'Scanning LAN for Google Cast & DLNA receivers...'
-                        : 'No receivers found on LAN. Make sure the TV is on the same Wi-Fi, or enter its IP below.',
+                        ? 'Scanning LAN for Google Cast, DIAL / Fire TV & DLNA receivers...'
+                        : 'No receivers found on LAN. Make sure the TV/Fire TV is on the same Wi-Fi, or enter its IP below.',
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 )
@@ -245,9 +253,10 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> {
                       ),
                       title: Text(receiver.name),
                       subtitle: Text([
-                        receiver.supportsOneTapCast ? 'Google Cast' : 'DLNA',
+                        receiver.kindLabel,
                         receiver.host,
-                        if (receiver.model?.isNotEmpty == true) receiver.model!,
+                        if (receiver.manufacturer?.isNotEmpty == true) receiver.manufacturer!,
+                        if (receiver.model?.isNotEmpty == true && receiver.model != receiver.kindLabel) receiver.model!,
                       ].join(' • ')),
                       trailing: FilledButton.tonalIcon(
                         icon: Icon(

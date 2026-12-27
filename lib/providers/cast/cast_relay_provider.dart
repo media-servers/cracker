@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import 'package:fladder/providers/cast/cast_v2_client.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
-enum CastReceiverKind { googleCast, dlna }
+enum CastReceiverKind { googleCast, dial, dlna }
 
 class CastReceiver {
   const CastReceiver({
@@ -16,19 +18,50 @@ class CastReceiver {
     required this.host,
     this.port = 8009,
     this.model,
+    this.manufacturer,
     this.kind = CastReceiverKind.googleCast,
     this.locationUrl,
+    this.searchTarget,
   });
 
   final String name;
   final String host;
   final int port;
   final String? model;
+  final String? manufacturer;
   final CastReceiverKind kind;
   final String? locationUrl;
+  final String? searchTarget;
 
   bool get supportsOneTapCast => kind == CastReceiverKind.googleCast;
+
+  String get kindLabel => switch (kind) {
+        CastReceiverKind.googleCast => 'Google Cast',
+        CastReceiverKind.dial => 'DIAL / Fire TV',
+        CastReceiverKind.dlna => 'DLNA',
+      };
+
   String get id => '${kind.name}:$host:$port';
+
+  CastReceiver copyWith({
+    String? name,
+    String? model,
+    String? manufacturer,
+    CastReceiverKind? kind,
+    String? locationUrl,
+    String? searchTarget,
+  }) {
+    return CastReceiver(
+      name: name ?? this.name,
+      host: host,
+      port: port,
+      model: model ?? this.model,
+      manufacturer: manufacturer ?? this.manufacturer,
+      kind: kind ?? this.kind,
+      locationUrl: locationUrl ?? this.locationUrl,
+      searchTarget: searchTarget ?? this.searchTarget,
+    );
+  }
 }
 
 class CastRelayState {
@@ -100,8 +133,9 @@ final castRelayProvider = StateNotifierProvider<CastRelayNotifier, CastRelayStat
 });
 
 /// Serves media fetched over Tailscale/HTTPS from this device's LAN IP via
-/// Chudder's [LocalMediaProxy], discovers Google Cast receivers (mDNS) and
-/// DLNA/UPnP renderers (SSDP), and casts directly with one tap via [CastV2Client].
+/// Chudder's [LocalMediaProxy], discovers Google Cast receivers (mDNS),
+/// Amazon Fire TV / DIAL devices (SSDP), and DLNA/UPnP renderers (SSDP),
+/// and casts directly with one tap via [CastV2Client].
 class CastRelayNotifier extends StateNotifier<CastRelayState> {
   CastRelayNotifier() : super(const CastRelayState()) {
     _castClient.onPlayerStateChanged = (ps) {
@@ -114,11 +148,123 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     };
   }
 
+  static const MethodChannel _discoveryChannel = MethodChannel('com.cheesy.cracker/cast_discovery');
+
+  static const List<String> ssdpSearchTargets = [
+    'urn:dial-multiscreen-org:service:dial:1',
+    'urn:dial-multiscreen-org:device:dial:1',
+    'urn:schemas-upnp-org:device:MediaRenderer:1',
+    'ssdp:all',
+  ];
+
   final LocalMediaProxy _proxy = LocalMediaProxy();
   final CastV2Client _castClient = CastV2Client();
   Timer? _scanTimer;
+  Timer? _retryTimer;
   RawDatagramSocket? _mdnsSocket;
   RawDatagramSocket? _ssdpSocket;
+  bool _multicastLockHeld = false;
+
+  /// Parses a raw SSDP M-SEARCH response into a [CastReceiver].
+  /// Returns `null` only for malformed responses or obvious router/gateway devices.
+  static CastReceiver? parseSsdpResponse(String text, {String? remoteAddress}) {
+    String? header(String name) {
+      final match = RegExp('^$name:\\s*(.+)\$', multiLine: true, caseSensitive: false).firstMatch(text);
+      return match?.group(1)?.trim();
+    }
+
+    final loc = header('LOCATION');
+    final srv = header('SERVER') ?? '';
+    final st = header('ST') ?? header('NT') ?? '';
+    final usn = header('USN') ?? '';
+
+    final uri = loc != null ? Uri.tryParse(loc) : null;
+    final host = (uri != null && uri.host.isNotEmpty) ? uri.host : (remoteAddress ?? '');
+    if (host.isEmpty) return null;
+
+    final combined = '$st $usn $srv'.toLowerCase();
+
+    // Filter out non-media infrastructure returned by ssdp:all.
+    if (combined.contains('internetgatewaydevice') ||
+        combined.contains('wandevice') ||
+        combined.contains('wanconnectiondevice') ||
+        combined.contains('wanipconnection') ||
+        combined.contains('wanpppconnection') ||
+        combined.contains('layer3forwarding')) {
+      return null;
+    }
+
+    final isDial = combined.contains('dial-multiscreen-org') ||
+        combined.contains('dial:1') ||
+        combined.contains('fire') ||
+        combined.contains('amazon') ||
+        combined.contains('aft');
+
+    final isMediaRenderer = combined.contains('mediarenderer') ||
+        combined.contains('avtransport') ||
+        combined.contains('renderingcontrol') ||
+        combined.contains('upnp:rootdevice');
+
+    if (!isDial && !isMediaRenderer && !combined.contains('roku') && !combined.contains('ecp')) {
+      // Allow unknown responses with a valid LOCATION header so non-standard Fire TV / TV devices are not dropped.
+      if (loc == null || loc.isEmpty) return null;
+    }
+
+    final port = (uri != null && uri.hasPort) ? uri.port : (isDial ? 8008 : 80);
+    final serverToken = srv.isNotEmpty ? srv.split(' ').first : '';
+    final defaultName = isDial
+        ? (combined.contains('amazon') || combined.contains('fire') || combined.contains('aft')
+            ? 'Amazon Fire TV ($host)'
+            : 'DIAL Device ($host)')
+        : '${serverToken.isNotEmpty ? serverToken : 'DLNA Renderer'} ($host)';
+
+    return CastReceiver(
+      name: defaultName,
+      host: host,
+      port: port,
+      model: isDial ? 'DIAL / Fire TV' : 'DLNA / UPnP',
+      manufacturer: (combined.contains('amazon') || combined.contains('fire') || combined.contains('aft'))
+          ? 'Amazon'
+          : null,
+      kind: isDial ? CastReceiverKind.dial : CastReceiverKind.dlna,
+      locationUrl: loc,
+      searchTarget: st.isNotEmpty ? st : null,
+    );
+  }
+
+  Future<void> _acquireMulticastLock() async {
+    if (!Platform.isAndroid || _multicastLockHeld) return;
+    try {
+      final acquired = await _discoveryChannel.invokeMethod<bool>('acquireMulticastLock');
+      _multicastLockHeld = acquired == true;
+      debugPrint('[CastDiscovery] Android MulticastLock acquired=$_multicastLockHeld');
+    } catch (e) {
+      debugPrint('[CastDiscovery] Failed to acquire Android MulticastLock: $e');
+    }
+  }
+
+  Future<void> _releaseMulticastLock() async {
+    if (!Platform.isAndroid || !_multicastLockHeld) return;
+    try {
+      await _discoveryChannel.invokeMethod<bool>('releaseMulticastLock');
+      _multicastLockHeld = false;
+      debugPrint('[CastDiscovery] Android MulticastLock released');
+    } catch (e) {
+      debugPrint('[CastDiscovery] Failed to release Android MulticastLock: $e');
+    }
+  }
+
+  /// Opens Android's native Cast / Wireless Display (Miracast) settings page.
+  Future<bool> openSystemCastSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _discoveryChannel.invokeMethod<bool>('openCastSettings');
+      return ok == true;
+    } catch (e) {
+      debugPrint('[CastDiscovery] Failed to open system cast settings: $e');
+      return false;
+    }
+  }
 
   @override
   void dispose() {
@@ -131,19 +277,81 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
   void _stopScan() {
     _scanTimer?.cancel();
     _scanTimer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _mdnsSocket?.close();
     _mdnsSocket = null;
     _ssdpSocket?.close();
     _ssdpSocket = null;
+    unawaited(_releaseMulticastLock());
   }
 
-  /// Discovers Google Cast (`_googlecast._tcp.local`) and DLNA/UPnP
-  /// (`urn:schemas-upnp-org:device:MediaRenderer:1`) receivers in parallel.
-  Future<void> scanReceivers({Duration timeout = const Duration(seconds: 4)}) async {
+  Future<void> _enrichFromLocationXml(
+    CastReceiver receiver,
+    void Function(CastReceiver updated) onUpdated,
+  ) async {
+    final loc = receiver.locationUrl;
+    if (loc == null || loc.isEmpty) return;
+    final uri = Uri.tryParse(loc);
+    if (uri == null) return;
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.getUrl(uri);
+      final resp = await req.close().timeout(const Duration(seconds: 2));
+      if (resp.statusCode != HttpStatus.ok) {
+        debugPrint('[CastDiscovery] XML fetch HTTP ${resp.statusCode} for $loc');
+        return;
+      }
+      final xml = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 2));
+      String? tag(String name) {
+        final match = RegExp('<(?:[\\w-]+:)?$name[^>]*>([^<]+)</(?:[\\w-]+:)?$name>', caseSensitive: false)
+            .firstMatch(xml);
+        return match?.group(1)?.trim();
+      }
+
+      final friendlyName = tag('friendlyName');
+      final manufacturer = tag('manufacturer');
+      final modelName = tag('modelName');
+      debugPrint(
+        '[CastDiscovery] XML metadata ($loc): friendlyName=$friendlyName, manufacturer=$manufacturer, modelName=$modelName',
+      );
+
+      final isFireOrAmazon = [friendlyName, manufacturer, modelName, xml]
+          .whereType<String>()
+          .any((s) {
+        final lower = s.toLowerCase();
+        return lower.contains('amazon') || lower.contains('fire tv') || lower.contains('firestick') || lower.contains('aft');
+      });
+
+      final updated = receiver.copyWith(
+        name: (friendlyName != null && friendlyName.isNotEmpty) ? friendlyName : receiver.name,
+        manufacturer: (manufacturer != null && manufacturer.isNotEmpty)
+            ? manufacturer
+            : (isFireOrAmazon ? 'Amazon' : receiver.manufacturer),
+        model: (modelName != null && modelName.isNotEmpty) ? modelName : receiver.model,
+        kind: (receiver.kind == CastReceiverKind.dlna && isFireOrAmazon)
+            ? CastReceiverKind.dial
+            : receiver.kind,
+      );
+      onUpdated(updated);
+    } catch (e) {
+      debugPrint('[CastDiscovery] XML metadata fetch failed for $loc: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Discovers Google Cast (`_googlecast._tcp.local`), Fire TV / DIAL
+  /// (`urn:dial-multiscreen-org:service:dial:1`, `device:dial:1`), and
+  /// DLNA/UPnP (`MediaRenderer:1`, `ssdp:all`) receivers in parallel.
+  Future<void> scanReceivers({Duration timeout = const Duration(seconds: 5)}) async {
     _stopScan();
     state = state.copyWith(scanning: true);
+    await _acquireMulticastLock();
 
     final found = <String, CastReceiver>{};
+    final enrichedUrls = <String>{};
     final srvPorts = <String, int>{};
     final srvTargets = <String, String>{};
     final targetIps = <String, String>{};
@@ -185,56 +393,98 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         if (event != RawSocketEvent.read) return;
         final dg = socket.receive();
         if (dg == null || dg.data.length < 12) return;
+        debugPrint('[CastDiscovery] mDNS packet (${dg.data.length} bytes) from ${dg.address.address}:${dg.port}');
         _parseMdnsPacket(dg.data, srvPorts, srvTargets, targetIps, txtNames, txtModels);
         rebuild();
       });
 
       final query = _buildMdnsPtrQuery('_googlecast._tcp.local');
       socket.send(query, mdnsAddr, 5353);
+      debugPrint('[CastDiscovery] Sent mDNS PTR query for _googlecast._tcp.local');
       Timer(const Duration(milliseconds: 600), () {
         if (_mdnsSocket != null) {
           try {
             _mdnsSocket!.send(query, mdnsAddr, 5353);
-          } catch (_) {}
+          } catch (e) {
+            debugPrint('[CastDiscovery] mDNS retry error: $e');
+          }
         }
       });
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[CastDiscovery] mDNS socket error: $e');
+    }
 
-    // 2. SSDP scan for DLNA / UPnP MediaRenderers (smart TVs, Fire TV receiver apps)
+    // 2. SSDP scan for Amazon Fire TV / DIAL & DLNA / UPnP MediaRenderers
     try {
       final ssdpAddr = InternetAddress('239.255.255.250');
       final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0, reuseAddress: true);
       _ssdpSocket = socket;
+      socket.broadcastEnabled = true;
+      socket.multicastLoopback = false;
       socket.listen((event) {
         if (event != RawSocketEvent.read) return;
         final dg = socket.receive();
         if (dg == null) return;
         final text = utf8.decode(dg.data, allowMalformed: true);
-        final locMatch = RegExp(r'^LOCATION:\s*(.+)$', multiLine: true, caseSensitive: false).firstMatch(text);
-        final srvMatch = RegExp(r'^SERVER:\s*(.+)$', multiLine: true, caseSensitive: false).firstMatch(text);
-        final loc = locMatch?.group(1)?.trim();
-        final uri = loc != null ? Uri.tryParse(loc) : null;
-        if (uri == null || uri.host.isEmpty) return;
-        final serverLabel = srvMatch?.group(1)?.trim().split(' ').first ?? 'DLNA Renderer';
-        final receiver = CastReceiver(
-          name: '$serverLabel (${uri.host})',
-          host: uri.host,
-          port: uri.hasPort ? uri.port : 80,
-          model: 'DLNA / UPnP',
-          kind: CastReceiverKind.dlna,
-          locationUrl: loc,
+        debugPrint(
+          '[CastDiscovery] SSDP raw response from ${dg.address.address}:${dg.port}:\n$text',
         );
-        found[receiver.id] = receiver;
-        rebuild();
+
+        final receiver = parseSsdpResponse(text, remoteAddress: dg.address.address);
+        if (receiver == null) {
+          debugPrint('[CastDiscovery] Ignored non-media SSDP response from ${dg.address.address}');
+          return;
+        }
+
+        // Preserve richer existing entry if we already enriched this host/port.
+        final existing = found[receiver.id];
+        if (existing == null) {
+          found[receiver.id] = receiver;
+          debugPrint(
+            '[CastDiscovery] Added ${receiver.kindLabel} receiver: ${receiver.name} (${receiver.host}:${receiver.port})',
+          );
+          rebuild();
+        } else if (existing.kind == CastReceiverKind.dlna && receiver.kind == CastReceiverKind.dial) {
+          found[receiver.id] = receiver;
+          rebuild();
+        }
+
+        final loc = receiver.locationUrl;
+        if (loc != null && loc.isNotEmpty && enrichedUrls.add(loc)) {
+          unawaited(_enrichFromLocationXml(receiver, (updated) {
+            // Remove older dlna key if XML upgraded it to dial.
+            if (updated.kind != receiver.kind) {
+              found.remove(receiver.id);
+            }
+            found[updated.id] = updated;
+            rebuild();
+          }));
+        }
       });
 
-      const ssdpQuery = 'M-SEARCH * HTTP/1.1\r\n'
-          'HOST: 239.255.255.250:1900\r\n'
-          'MAN: "ssdp:discover"\r\n'
-          'MX: 2\r\n'
-          'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n';
-      socket.send(utf8.encode(ssdpQuery), ssdpAddr, 1900);
-    } catch (_) {}
+      void sendSsdpBurst() {
+        final s = _ssdpSocket;
+        if (s == null) return;
+        for (final st in ssdpSearchTargets) {
+          final query = 'M-SEARCH * HTTP/1.1\r\n'
+              'HOST: 239.255.255.250:1900\r\n'
+              'MAN: "ssdp:discover"\r\n'
+              'MX: 2\r\n'
+              'ST: $st\r\n\r\n';
+          try {
+            s.send(utf8.encode(query), ssdpAddr, 1900);
+            debugPrint('[CastDiscovery] Sent SSDP M-SEARCH ST=$st');
+          } catch (e) {
+            debugPrint('[CastDiscovery] SSDP send error for ST=$st: $e');
+          }
+        }
+      }
+
+      sendSsdpBurst();
+      _retryTimer = Timer(const Duration(milliseconds: 700), sendSsdpBurst);
+    } catch (e) {
+      debugPrint('[CastDiscovery] SSDP socket error: $e');
+    }
 
     _scanTimer = Timer(timeout, () {
       _stopScan();
