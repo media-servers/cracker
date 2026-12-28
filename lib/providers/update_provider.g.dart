@@ -40,7 +40,7 @@ final class UpdateProvider extends $NotifierProvider<Update, UpdatesModel> {
   }
 }
 
-String _$updateHash() => r'e22205cb13e6b43df1296de90e39059f09bb80a8';
+String _$updateHash() => r'7ce02eb5c134579f86f6f855fe7dae8104caf3ac';
 
 abstract class _$Update extends $Notifier<UpdatesModel> {
   UpdatesModel build();

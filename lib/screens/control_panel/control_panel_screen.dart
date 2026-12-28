@@ -139,12 +139,10 @@ class _ControlPanelScreenState extends ConsumerState<ControlPanelScreen> {
             ),
             SettingsListTile(
               label: const Text('Plugins & Web Settings'),
-              subLabel: const Text('Configure plugins in browser, logs & devices'),
-              selected: false,
+              subLabel: const Text('Configure plugins in browser & open web dashboard'),
+              selected: containsRoute(const ControlPluginsRoute()),
               icon: IconsaxPlusLinear.cpu_setting,
-              onTap: () => context.router.root.push(
-                const AdminShellRoute(children: [AdminSettingsRoute()]),
-              ),
+              onTap: () => navigateTo(const ControlPluginsRoute()),
             ),
           ],
         ),

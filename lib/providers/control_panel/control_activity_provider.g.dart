@@ -41,7 +41,7 @@ final class ControlActivityProvider
   }
 }
 
-String _$controlActivityHash() => r'08254d9b2a33e35be5ec367097fa30624a5f60c7';
+String _$controlActivityHash() => r'd994acaf658a6e6479179c32eac9289f96e71a01';
 
 abstract class _$ControlActivity extends $Notifier<List<ControlActivityModel>> {
   List<ControlActivityModel> build();

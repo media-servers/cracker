@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$ControlActivityModel {
 
- AccountModel? get user; String? get deviceName; String? get client; String? get applicationVersion; String? get activityType; ItemBaseModel? get nowPlayingItem; TrickPlayModel? get trickPlay; ActivityPlayState? get playState; DateTime? get lastActivityDate;
+ String? get sessionId; AccountModel? get user; String? get deviceName; String? get client; String? get applicationVersion; String? get activityType; ItemBaseModel? get nowPlayingItem; TrickPlayModel? get trickPlay; ActivityPlayState? get playState; DateTime? get lastActivityDate;
 /// Create a copy of ControlActivityModel
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -29,7 +29,7 @@ $ControlActivityModelCopyWith<ControlActivityModel> get copyWith => _$ControlAct
 @override
 String toString() {
   final _this = this as ControlActivityModel;
-  return 'ControlActivityModel(user: ${_this.user}, deviceName: ${_this.deviceName}, client: ${_this.client}, applicationVersion: ${_this.applicationVersion}, activityType: ${_this.activityType}, nowPlayingItem: ${_this.nowPlayingItem}, trickPlay: ${_this.trickPlay}, playState: ${_this.playState}, lastActivityDate: ${_this.lastActivityDate})';
+  return 'ControlActivityModel(sessionId: ${_this.sessionId}, user: ${_this.user}, deviceName: ${_this.deviceName}, client: ${_this.client}, applicationVersion: ${_this.applicationVersion}, activityType: ${_this.activityType}, nowPlayingItem: ${_this.nowPlayingItem}, trickPlay: ${_this.trickPlay}, playState: ${_this.playState}, lastActivityDate: ${_this.lastActivityDate})';
 }
 
 
@@ -40,7 +40,7 @@ abstract mixin class $ControlActivityModelCopyWith<$Res>  {
   factory $ControlActivityModelCopyWith(ControlActivityModel value, $Res Function(ControlActivityModel) _then) = _$ControlActivityModelCopyWithImpl;
 @useResult
 $Res call({
- AccountModel? user, String? deviceName, String? client, String? applicationVersion, String? activityType, ItemBaseModel? nowPlayingItem, TrickPlayModel? trickPlay, ActivityPlayState? playState, DateTime? lastActivityDate
+ String? sessionId, AccountModel? user, String? deviceName, String? client, String? applicationVersion, String? activityType, ItemBaseModel? nowPlayingItem, TrickPlayModel? trickPlay, ActivityPlayState? playState, DateTime? lastActivityDate
 });
 
 
@@ -57,9 +57,10 @@ class _$ControlActivityModelCopyWithImpl<$Res>
 
 /// Create a copy of ControlActivityModel
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? user = freezed,Object? deviceName = freezed,Object? client = freezed,Object? applicationVersion = freezed,Object? activityType = freezed,Object? nowPlayingItem = freezed,Object? trickPlay = freezed,Object? playState = freezed,Object? lastActivityDate = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? sessionId = freezed,Object? user = freezed,Object? deviceName = freezed,Object? client = freezed,Object? applicationVersion = freezed,Object? activityType = freezed,Object? nowPlayingItem = freezed,Object? trickPlay = freezed,Object? playState = freezed,Object? lastActivityDate = freezed,}) {
   return _then(ControlActivityModel(
-user: freezed == user ? _self.user : user // ignore: cast_nullable_to_non_nullable
+sessionId: freezed == sessionId ? _self.sessionId : sessionId // ignore: cast_nullable_to_non_nullable
+as String?,user: freezed == user ? _self.user : user // ignore: cast_nullable_to_non_nullable
 as AccountModel?,deviceName: freezed == deviceName ? _self.deviceName : deviceName // ignore: cast_nullable_to_non_nullable
 as String?,client: freezed == client ? _self.client : client // ignore: cast_nullable_to_non_nullable
 as String?,applicationVersion: freezed == applicationVersion ? _self.applicationVersion : applicationVersion // ignore: cast_nullable_to_non_nullable
@@ -189,10 +190,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String? sessionId,  AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _ControlActivityModel() when $default != null:
-return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
+return $default(_that.sessionId,_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
   return orElse();
 
 }
@@ -210,10 +211,10 @@ return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersio
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String? sessionId,  AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)  $default,) {final _that = this;
 switch (_that) {
 case _ControlActivityModel():
-return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
+return $default(_that.sessionId,_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -230,10 +231,10 @@ return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersio
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String? sessionId,  AccountModel? user,  String? deviceName,  String? client,  String? applicationVersion,  String? activityType,  ItemBaseModel? nowPlayingItem,  TrickPlayModel? trickPlay,  ActivityPlayState? playState,  DateTime? lastActivityDate)?  $default,) {final _that = this;
 switch (_that) {
 case _ControlActivityModel() when $default != null:
-return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
+return $default(_that.sessionId,_that.user,_that.deviceName,_that.client,_that.applicationVersion,_that.activityType,_that.nowPlayingItem,_that.trickPlay,_that.playState,_that.lastActivityDate);case _:
   return null;
 
 }
@@ -245,9 +246,10 @@ return $default(_that.user,_that.deviceName,_that.client,_that.applicationVersio
 
 
 class _ControlActivityModel implements ControlActivityModel {
-   _ControlActivityModel({this.user, this.deviceName, this.client, this.applicationVersion, this.activityType, this.nowPlayingItem, this.trickPlay, this.playState, this.lastActivityDate});
+   _ControlActivityModel({this.sessionId, this.user, this.deviceName, this.client, this.applicationVersion, this.activityType, this.nowPlayingItem, this.trickPlay, this.playState, this.lastActivityDate});
   
 
+@override final  String? sessionId;
 @override final  AccountModel? user;
 @override final  String? deviceName;
 @override final  String? client;
@@ -270,7 +272,7 @@ _$ControlActivityModelCopyWith<_ControlActivityModel> get copyWith => __$Control
 
 @override
 String toString() {
-    return 'ControlActivityModel(user: $user, deviceName: $deviceName, client: $client, applicationVersion: $applicationVersion, activityType: $activityType, nowPlayingItem: $nowPlayingItem, trickPlay: $trickPlay, playState: $playState, lastActivityDate: $lastActivityDate)';
+    return 'ControlActivityModel(sessionId: $sessionId, user: $user, deviceName: $deviceName, client: $client, applicationVersion: $applicationVersion, activityType: $activityType, nowPlayingItem: $nowPlayingItem, trickPlay: $trickPlay, playState: $playState, lastActivityDate: $lastActivityDate)';
 }
 
 
@@ -281,7 +283,7 @@ abstract mixin class _$ControlActivityModelCopyWith<$Res> implements $ControlAct
   factory _$ControlActivityModelCopyWith(_ControlActivityModel value, $Res Function(_ControlActivityModel) _then) = __$ControlActivityModelCopyWithImpl;
 @override @useResult
 $Res call({
- AccountModel? user, String? deviceName, String? client, String? applicationVersion, String? activityType, ItemBaseModel? nowPlayingItem, TrickPlayModel? trickPlay, ActivityPlayState? playState, DateTime? lastActivityDate
+ String? sessionId, AccountModel? user, String? deviceName, String? client, String? applicationVersion, String? activityType, ItemBaseModel? nowPlayingItem, TrickPlayModel? trickPlay, ActivityPlayState? playState, DateTime? lastActivityDate
 });
 
 
@@ -298,9 +300,10 @@ class __$ControlActivityModelCopyWithImpl<$Res>
 
 /// Create a copy of ControlActivityModel
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? user = freezed,Object? deviceName = freezed,Object? client = freezed,Object? applicationVersion = freezed,Object? activityType = freezed,Object? nowPlayingItem = freezed,Object? trickPlay = freezed,Object? playState = freezed,Object? lastActivityDate = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? sessionId = freezed,Object? user = freezed,Object? deviceName = freezed,Object? client = freezed,Object? applicationVersion = freezed,Object? activityType = freezed,Object? nowPlayingItem = freezed,Object? trickPlay = freezed,Object? playState = freezed,Object? lastActivityDate = freezed,}) {
   return _then(_ControlActivityModel(
-user: freezed == user ? _self.user : user // ignore: cast_nullable_to_non_nullable
+sessionId: freezed == sessionId ? _self.sessionId : sessionId // ignore: cast_nullable_to_non_nullable
+as String?,user: freezed == user ? _self.user : user // ignore: cast_nullable_to_non_nullable
 as AccountModel?,deviceName: freezed == deviceName ? _self.deviceName : deviceName // ignore: cast_nullable_to_non_nullable
 as String?,client: freezed == client ? _self.client : client // ignore: cast_nullable_to_non_nullable
 as String?,applicationVersion: freezed == applicationVersion ? _self.applicationVersion : applicationVersion // ignore: cast_nullable_to_non_nullable

@@ -2,6 +2,7 @@ import 'package:async/async.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import 'package:fladder/jellyfin/jellyfin_open_api.swagger.dart';
 import 'package:fladder/models/account_model.dart';
 import 'package:fladder/models/credentials_model.dart';
 import 'package:fladder/models/item_base_model.dart';
@@ -52,6 +53,7 @@ class ControlActivity extends _$ControlActivity {
           final trickPlayModel =
               activity.nowPlayingItem != null ? (await api.getTrickPlay(item: itemModel, ref: ref))?.body : null;
           return ControlActivityModel(
+            sessionId: activity.id,
             user: activity.userId != null
                 ? AccountModel(
                     name: activity.userName ?? "--",
@@ -81,11 +83,46 @@ class ControlActivity extends _$ControlActivity {
     if (!ref.mounted) return;
     state = result;
   }
+
+  Future<bool> stopSession(String sessionId) async {
+    try {
+      await api.api.sessionsSessionIdPlayingCommandPost(
+        sessionId: sessionId,
+        command: SessionsSessionIdPlayingCommandPostCommand.stop,
+      );
+      await fetchActivity();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> sendMessage(
+    String sessionId, {
+    required String header,
+    required String text,
+    int timeoutMs = 6000,
+  }) async {
+    try {
+      await api.api.sessionsSessionIdMessagePost(
+        sessionId: sessionId,
+        body: MessageCommand(
+          header: header,
+          text: text,
+          timeoutMs: timeoutMs,
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 @Freezed(copyWith: true)
 abstract class ControlActivityModel with _$ControlActivityModel {
   factory ControlActivityModel({
+    String? sessionId,
     AccountModel? user,
     String? deviceName,
     String? client,

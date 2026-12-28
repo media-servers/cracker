@@ -3,13 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:fladder/providers/user_provider.dart';
 import 'package:fladder/routes/auto_router.gr.dart';
-import 'package:fladder/screens/admin/admin_guard.dart';
+import 'package:fladder/screens/control_panel/control_guard.dart';
 import 'package:fladder/screens/login/lock_screen.dart';
 import 'package:fladder/widgets/navigation_scaffold/components/navigation_body.dart';
 
 const settingsPageRoute = "settings";
 const controlPanelPageRoute = "control-panel";
-const adminPageRoute = "admin";
 
 const fullScreenRoutes = {
   PhotoViewerRoute.name,
@@ -18,7 +17,6 @@ const fullScreenRoutes = {
 const topBarNoBlurRoutes = {
   SettingsRoute.name,
   ControlPanelRoute.name,
-  AdminShellRoute.name,
   DetailsRoute.name,
 };
 
@@ -55,18 +53,12 @@ class AutoRouter extends RootStackRouter {
         AutoRoute(
           page: ControlPanelRoute.page,
           path: controlPanelPageRoute,
-          guards: [AdminGuard(ref: ref)],
+          guards: [ControlGuard(ref: ref)],
           children: _controlPanelRoutes,
         ),
       ],
     ),
-    AutoRoute(
-      page: AdminShellRoute.page,
-      path: '/$adminPageRoute',
-      guards: [AdminGuard(ref: ref)],
-      children: _adminRoutes,
-    ),
-    AutoRoute(page: AdminForbiddenRoute.page, path: '/admin/forbidden'),
+    AutoRoute(page: ControlForbiddenRoute.page, path: '/admin/forbidden'),
     AutoRoute(page: LockRoute.page, path: '/locked'),
   ];
 }
@@ -131,12 +123,7 @@ final List<AutoRoute> _controlPanelRoutes = [
   AutoRoute(page: ControlUserEditRoute.page, path: 'edit-user', maintainState: false),
   AutoRoute(page: ControlLibrariesRoute.page, path: 'library-management', maintainState: false),
   AutoRoute(page: ControlLiveTvRoute.page, path: 'live-tv', maintainState: false),
-];
-
-final List<AutoRoute> _adminRoutes = [
-  AutoRoute(page: AdminDashboardRoute.page, path: '', initial: true, maintainState: false),
-  AutoRoute(page: AdminUsersRoute.page, path: 'users', maintainState: false),
-  AutoRoute(page: AdminSettingsRoute.page, path: 'settings', maintainState: false),
+  AutoRoute(page: ControlPluginsRoute.page, path: 'plugins', maintainState: false),
 ];
 
 class LockScreenGuard extends AutoRouteGuard {

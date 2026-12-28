@@ -10,72 +10,70 @@
 
 // ignore_for_file: no_leading_underscores_for_library_prefixes
 
-import 'package:auto_route/auto_route.dart' as _i36;
-import 'package:collection/collection.dart' as _i43;
-import 'package:fladder/jellyfin/jellyfin_open_api.enums.swagger.dart' as _i42;
-import 'package:fladder/models/item_base_model.dart' as _i38;
-import 'package:fladder/models/items/item_shared_models.dart' as _i41;
-import 'package:fladder/models/items/photo_queue_source.dart' as _i45;
-import 'package:fladder/models/items/photos_model.dart' as _i44;
+import 'package:auto_route/auto_route.dart' as _i33;
+import 'package:collection/collection.dart' as _i40;
+import 'package:fladder/jellyfin/jellyfin_open_api.enums.swagger.dart' as _i39;
+import 'package:fladder/models/item_base_model.dart' as _i35;
+import 'package:fladder/models/items/item_shared_models.dart' as _i38;
+import 'package:fladder/models/items/photo_queue_source.dart' as _i42;
+import 'package:fladder/models/items/photos_model.dart' as _i41;
 import 'package:fladder/models/library_search/library_search_options.dart'
-    as _i40;
-import 'package:fladder/models/seerr/seerr_dashboard_model.dart' as _i46;
-import 'package:fladder/routes/nested_details_screen.dart' as _i18;
-import 'package:fladder/screens/admin/admin_dashboard_page.dart' as _i2;
-import 'package:fladder/screens/admin/admin_forbidden_page.dart' as _i3;
-import 'package:fladder/screens/admin/admin_settings_page.dart' as _i4;
-import 'package:fladder/screens/admin/admin_shell_screen.dart' as _i5;
-import 'package:fladder/screens/admin/admin_users_page.dart' as _i6;
+    as _i37;
+import 'package:fladder/models/seerr/seerr_dashboard_model.dart' as _i43;
+import 'package:fladder/routes/nested_details_screen.dart' as _i15;
 import 'package:fladder/screens/control_panel/control_active_tasks_page.dart'
-    as _i8;
+    as _i3;
 import 'package:fladder/screens/control_panel/control_dashboard_page.dart'
-    as _i9;
+    as _i4;
+import 'package:fladder/screens/control_panel/control_forbidden_page.dart'
+    as _i5;
 import 'package:fladder/screens/control_panel/control_libraries_page.dart'
-    as _i10;
-import 'package:fladder/screens/control_panel/control_livetv_page.dart' as _i11;
-import 'package:fladder/screens/control_panel/control_panel_screen.dart'
-    as _i12;
+    as _i6;
+import 'package:fladder/screens/control_panel/control_livetv_page.dart' as _i7;
+import 'package:fladder/screens/control_panel/control_panel_screen.dart' as _i8;
 import 'package:fladder/screens/control_panel/control_panel_selection_screen.dart'
-    as _i13;
-import 'package:fladder/screens/control_panel/control_server_page.dart' as _i14;
+    as _i9;
+import 'package:fladder/screens/control_panel/control_plugins_page.dart'
+    as _i10;
+import 'package:fladder/screens/control_panel/control_server_page.dart' as _i11;
 import 'package:fladder/screens/control_panel/control_user_edit_page.dart'
-    as _i15;
-import 'package:fladder/screens/control_panel/control_users_page.dart' as _i16;
-import 'package:fladder/screens/dashboard/dashboard_screen.dart' as _i17;
-import 'package:fladder/screens/favourites/favourites_screen.dart' as _i19;
-import 'package:fladder/screens/home_screen.dart' as _i20;
-import 'package:fladder/screens/library/library_screen.dart' as _i21;
+    as _i12;
+import 'package:fladder/screens/control_panel/control_users_page.dart' as _i13;
+import 'package:fladder/screens/dashboard/dashboard_screen.dart' as _i14;
+import 'package:fladder/screens/favourites/favourites_screen.dart' as _i16;
+import 'package:fladder/screens/home_screen.dart' as _i17;
+import 'package:fladder/screens/library/library_screen.dart' as _i18;
 import 'package:fladder/screens/library_search/library_search_screen.dart'
-    as _i22;
-import 'package:fladder/screens/live_tv/live_tv_screen.dart' as _i23;
-import 'package:fladder/screens/login/lock_screen.dart' as _i24;
-import 'package:fladder/screens/login/login_screen.dart' as _i25;
-import 'package:fladder/screens/photo_viewer/photo_viewer_screen.dart' as _i26;
-import 'package:fladder/screens/seerr/seerr_details_screen.dart' as _i29;
-import 'package:fladder/screens/seerr/seerr_screen.dart' as _i30;
-import 'package:fladder/screens/seerr/seerr_search_screen.dart' as _i31;
+    as _i19;
+import 'package:fladder/screens/live_tv/live_tv_screen.dart' as _i20;
+import 'package:fladder/screens/login/lock_screen.dart' as _i21;
+import 'package:fladder/screens/login/login_screen.dart' as _i22;
+import 'package:fladder/screens/photo_viewer/photo_viewer_screen.dart' as _i23;
+import 'package:fladder/screens/seerr/seerr_details_screen.dart' as _i26;
+import 'package:fladder/screens/seerr/seerr_screen.dart' as _i27;
+import 'package:fladder/screens/seerr/seerr_search_screen.dart' as _i28;
 import 'package:fladder/screens/settings/about_settings_page.dart' as _i1;
-import 'package:fladder/screens/settings/client_settings_page.dart' as _i7;
-import 'package:fladder/screens/settings/player_settings_page.dart' as _i27;
-import 'package:fladder/screens/settings/profile_settings_page.dart' as _i28;
-import 'package:fladder/screens/settings/settings_screen.dart' as _i32;
+import 'package:fladder/screens/settings/client_settings_page.dart' as _i2;
+import 'package:fladder/screens/settings/player_settings_page.dart' as _i24;
+import 'package:fladder/screens/settings/profile_settings_page.dart' as _i25;
+import 'package:fladder/screens/settings/settings_screen.dart' as _i29;
 import 'package:fladder/screens/settings/settings_selection_screen.dart'
-    as _i33;
-import 'package:fladder/screens/splash_screen.dart' as _i34;
-import 'package:fladder/screens/syncing/synced_screen.dart' as _i35;
-import 'package:fladder/seerr/seerr_models.dart' as _i47;
-import 'package:flutter/foundation.dart' as _i39;
-import 'package:material_ui/material_ui.dart' as _i37;
+    as _i30;
+import 'package:fladder/screens/splash_screen.dart' as _i31;
+import 'package:fladder/screens/syncing/synced_screen.dart' as _i32;
+import 'package:fladder/seerr/seerr_models.dart' as _i44;
+import 'package:flutter/foundation.dart' as _i36;
+import 'package:material_ui/material_ui.dart' as _i34;
 
 /// generated route for
 /// [_i1.AboutSettingsPage]
-class AboutSettingsRoute extends _i36.PageRouteInfo<void> {
-  const AboutSettingsRoute({List<_i36.PageRouteInfo>? children})
+class AboutSettingsRoute extends _i33.PageRouteInfo<void> {
+  const AboutSettingsRoute({List<_i33.PageRouteInfo>? children})
     : super(AboutSettingsRoute.name, initialChildren: children);
 
   static const String name = 'AboutSettingsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       return const _i1.AboutSettingsPage();
@@ -84,221 +82,173 @@ class AboutSettingsRoute extends _i36.PageRouteInfo<void> {
 }
 
 /// generated route for
-/// [_i2.AdminDashboardPage]
-class AdminDashboardRoute extends _i36.PageRouteInfo<void> {
-  const AdminDashboardRoute({List<_i36.PageRouteInfo>? children})
-    : super(AdminDashboardRoute.name, initialChildren: children);
-
-  static const String name = 'AdminDashboardRoute';
-
-  static _i36.PageInfo page = _i36.PageInfo(
-    name,
-    builder: (data) {
-      return const _i2.AdminDashboardPage();
-    },
-  );
-}
-
-/// generated route for
-/// [_i3.AdminForbiddenPage]
-class AdminForbiddenRoute extends _i36.PageRouteInfo<void> {
-  const AdminForbiddenRoute({List<_i36.PageRouteInfo>? children})
-    : super(AdminForbiddenRoute.name, initialChildren: children);
-
-  static const String name = 'AdminForbiddenRoute';
-
-  static _i36.PageInfo page = _i36.PageInfo(
-    name,
-    builder: (data) {
-      return const _i3.AdminForbiddenPage();
-    },
-  );
-}
-
-/// generated route for
-/// [_i4.AdminSettingsPage]
-class AdminSettingsRoute extends _i36.PageRouteInfo<void> {
-  const AdminSettingsRoute({List<_i36.PageRouteInfo>? children})
-    : super(AdminSettingsRoute.name, initialChildren: children);
-
-  static const String name = 'AdminSettingsRoute';
-
-  static _i36.PageInfo page = _i36.PageInfo(
-    name,
-    builder: (data) {
-      return const _i4.AdminSettingsPage();
-    },
-  );
-}
-
-/// generated route for
-/// [_i5.AdminShellScreen]
-class AdminShellRoute extends _i36.PageRouteInfo<void> {
-  const AdminShellRoute({List<_i36.PageRouteInfo>? children})
-    : super(AdminShellRoute.name, initialChildren: children);
-
-  static const String name = 'AdminShellRoute';
-
-  static _i36.PageInfo page = _i36.PageInfo(
-    name,
-    builder: (data) {
-      return const _i5.AdminShellScreen();
-    },
-  );
-}
-
-/// generated route for
-/// [_i6.AdminUsersPage]
-class AdminUsersRoute extends _i36.PageRouteInfo<void> {
-  const AdminUsersRoute({List<_i36.PageRouteInfo>? children})
-    : super(AdminUsersRoute.name, initialChildren: children);
-
-  static const String name = 'AdminUsersRoute';
-
-  static _i36.PageInfo page = _i36.PageInfo(
-    name,
-    builder: (data) {
-      return const _i6.AdminUsersPage();
-    },
-  );
-}
-
-/// generated route for
-/// [_i7.ClientSettingsPage]
-class ClientSettingsRoute extends _i36.PageRouteInfo<void> {
-  const ClientSettingsRoute({List<_i36.PageRouteInfo>? children})
+/// [_i2.ClientSettingsPage]
+class ClientSettingsRoute extends _i33.PageRouteInfo<void> {
+  const ClientSettingsRoute({List<_i33.PageRouteInfo>? children})
     : super(ClientSettingsRoute.name, initialChildren: children);
 
   static const String name = 'ClientSettingsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i7.ClientSettingsPage();
+      return const _i2.ClientSettingsPage();
     },
   );
 }
 
 /// generated route for
-/// [_i8.ControlActiveTasksPage]
-class ControlActiveTasksRoute extends _i36.PageRouteInfo<void> {
-  const ControlActiveTasksRoute({List<_i36.PageRouteInfo>? children})
+/// [_i3.ControlActiveTasksPage]
+class ControlActiveTasksRoute extends _i33.PageRouteInfo<void> {
+  const ControlActiveTasksRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlActiveTasksRoute.name, initialChildren: children);
 
   static const String name = 'ControlActiveTasksRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i8.ControlActiveTasksPage();
+      return const _i3.ControlActiveTasksPage();
     },
   );
 }
 
 /// generated route for
-/// [_i9.ControlDashboardPage]
-class ControlDashboardRoute extends _i36.PageRouteInfo<void> {
-  const ControlDashboardRoute({List<_i36.PageRouteInfo>? children})
+/// [_i4.ControlDashboardPage]
+class ControlDashboardRoute extends _i33.PageRouteInfo<void> {
+  const ControlDashboardRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlDashboardRoute.name, initialChildren: children);
 
   static const String name = 'ControlDashboardRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i9.ControlDashboardPage();
+      return const _i4.ControlDashboardPage();
     },
   );
 }
 
 /// generated route for
-/// [_i10.ControlLibrariesPage]
-class ControlLibrariesRoute extends _i36.PageRouteInfo<void> {
-  const ControlLibrariesRoute({List<_i36.PageRouteInfo>? children})
+/// [_i5.ControlForbiddenPage]
+class ControlForbiddenRoute extends _i33.PageRouteInfo<void> {
+  const ControlForbiddenRoute({List<_i33.PageRouteInfo>? children})
+    : super(ControlForbiddenRoute.name, initialChildren: children);
+
+  static const String name = 'ControlForbiddenRoute';
+
+  static _i33.PageInfo page = _i33.PageInfo(
+    name,
+    builder: (data) {
+      return const _i5.ControlForbiddenPage();
+    },
+  );
+}
+
+/// generated route for
+/// [_i6.ControlLibrariesPage]
+class ControlLibrariesRoute extends _i33.PageRouteInfo<void> {
+  const ControlLibrariesRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlLibrariesRoute.name, initialChildren: children);
 
   static const String name = 'ControlLibrariesRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i10.ControlLibrariesPage();
+      return const _i6.ControlLibrariesPage();
     },
   );
 }
 
 /// generated route for
-/// [_i11.ControlLiveTvPage]
-class ControlLiveTvRoute extends _i36.PageRouteInfo<void> {
-  const ControlLiveTvRoute({List<_i36.PageRouteInfo>? children})
+/// [_i7.ControlLiveTvPage]
+class ControlLiveTvRoute extends _i33.PageRouteInfo<void> {
+  const ControlLiveTvRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlLiveTvRoute.name, initialChildren: children);
 
   static const String name = 'ControlLiveTvRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i11.ControlLiveTvPage();
+      return const _i7.ControlLiveTvPage();
     },
   );
 }
 
 /// generated route for
-/// [_i12.ControlPanelScreen]
-class ControlPanelRoute extends _i36.PageRouteInfo<void> {
-  const ControlPanelRoute({List<_i36.PageRouteInfo>? children})
+/// [_i8.ControlPanelScreen]
+class ControlPanelRoute extends _i33.PageRouteInfo<void> {
+  const ControlPanelRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlPanelRoute.name, initialChildren: children);
 
   static const String name = 'ControlPanelRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i12.ControlPanelScreen();
+      return const _i8.ControlPanelScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i13.ControlPanelSelectionScreen]
-class ControlPanelSelectionRoute extends _i36.PageRouteInfo<void> {
-  const ControlPanelSelectionRoute({List<_i36.PageRouteInfo>? children})
+/// [_i9.ControlPanelSelectionScreen]
+class ControlPanelSelectionRoute extends _i33.PageRouteInfo<void> {
+  const ControlPanelSelectionRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlPanelSelectionRoute.name, initialChildren: children);
 
   static const String name = 'ControlPanelSelectionRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i13.ControlPanelSelectionScreen();
+      return const _i9.ControlPanelSelectionScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i14.ControlServerPage]
-class ControlServerRoute extends _i36.PageRouteInfo<void> {
-  const ControlServerRoute({List<_i36.PageRouteInfo>? children})
+/// [_i10.ControlPluginsPage]
+class ControlPluginsRoute extends _i33.PageRouteInfo<void> {
+  const ControlPluginsRoute({List<_i33.PageRouteInfo>? children})
+    : super(ControlPluginsRoute.name, initialChildren: children);
+
+  static const String name = 'ControlPluginsRoute';
+
+  static _i33.PageInfo page = _i33.PageInfo(
+    name,
+    builder: (data) {
+      return const _i10.ControlPluginsPage();
+    },
+  );
+}
+
+/// generated route for
+/// [_i11.ControlServerPage]
+class ControlServerRoute extends _i33.PageRouteInfo<void> {
+  const ControlServerRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlServerRoute.name, initialChildren: children);
 
   static const String name = 'ControlServerRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i14.ControlServerPage();
+      return const _i11.ControlServerPage();
     },
   );
 }
 
 /// generated route for
-/// [_i15.ControlUserEditPage]
+/// [_i12.ControlUserEditPage]
 class ControlUserEditRoute
-    extends _i36.PageRouteInfo<ControlUserEditRouteArgs> {
+    extends _i33.PageRouteInfo<ControlUserEditRouteArgs> {
   ControlUserEditRoute({
     String? userId,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          ControlUserEditRoute.name,
          args: ControlUserEditRouteArgs(userId: userId, key: key),
@@ -308,7 +258,7 @@ class ControlUserEditRoute
 
   static const String name = 'ControlUserEditRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -316,7 +266,7 @@ class ControlUserEditRoute
         orElse: () =>
             ControlUserEditRouteArgs(userId: queryParams.optString('userId')),
       );
-      return _i15.ControlUserEditPage(userId: args.userId, key: args.key);
+      return _i12.ControlUserEditPage(userId: args.userId, key: args.key);
     },
   );
 }
@@ -326,7 +276,7 @@ class ControlUserEditRouteArgs {
 
   final String? userId;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -345,46 +295,46 @@ class ControlUserEditRouteArgs {
 }
 
 /// generated route for
-/// [_i16.ControlUsersPage]
-class ControlUsersRoute extends _i36.PageRouteInfo<void> {
-  const ControlUsersRoute({List<_i36.PageRouteInfo>? children})
+/// [_i13.ControlUsersPage]
+class ControlUsersRoute extends _i33.PageRouteInfo<void> {
+  const ControlUsersRoute({List<_i33.PageRouteInfo>? children})
     : super(ControlUsersRoute.name, initialChildren: children);
 
   static const String name = 'ControlUsersRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i16.ControlUsersPage();
+      return const _i13.ControlUsersPage();
     },
   );
 }
 
 /// generated route for
-/// [_i17.DashboardScreen]
-class DashboardRoute extends _i36.PageRouteInfo<void> {
-  const DashboardRoute({List<_i36.PageRouteInfo>? children})
+/// [_i14.DashboardScreen]
+class DashboardRoute extends _i33.PageRouteInfo<void> {
+  const DashboardRoute({List<_i33.PageRouteInfo>? children})
     : super(DashboardRoute.name, initialChildren: children);
 
   static const String name = 'DashboardRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i17.DashboardScreen();
+      return const _i14.DashboardScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i18.DetailsScreen]
-class DetailsRoute extends _i36.PageRouteInfo<DetailsRouteArgs> {
+/// [_i15.DetailsScreen]
+class DetailsRoute extends _i33.PageRouteInfo<DetailsRouteArgs> {
   DetailsRoute({
     String id = '',
-    _i38.ItemBaseModel? item,
+    _i35.ItemBaseModel? item,
     Object? tag,
-    _i39.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i36.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          DetailsRoute.name,
          args: DetailsRouteArgs(id: id, item: item, tag: tag, key: key),
@@ -394,14 +344,14 @@ class DetailsRoute extends _i36.PageRouteInfo<DetailsRouteArgs> {
 
   static const String name = 'DetailsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
       final args = data.argsAs<DetailsRouteArgs>(
         orElse: () => DetailsRouteArgs(id: queryParams.getString('id', '')),
       );
-      return _i18.DetailsScreen(
+      return _i15.DetailsScreen(
         id: args.id,
         item: args.item,
         tag: args.tag,
@@ -416,11 +366,11 @@ class DetailsRouteArgs {
 
   final String id;
 
-  final _i38.ItemBaseModel? item;
+  final _i35.ItemBaseModel? item;
 
   final Object? tag;
 
-  final _i39.Key? key;
+  final _i36.Key? key;
 
   @override
   String toString() {
@@ -442,72 +392,72 @@ class DetailsRouteArgs {
 }
 
 /// generated route for
-/// [_i19.FavouritesScreen]
-class FavouritesRoute extends _i36.PageRouteInfo<void> {
-  const FavouritesRoute({List<_i36.PageRouteInfo>? children})
+/// [_i16.FavouritesScreen]
+class FavouritesRoute extends _i33.PageRouteInfo<void> {
+  const FavouritesRoute({List<_i33.PageRouteInfo>? children})
     : super(FavouritesRoute.name, initialChildren: children);
 
   static const String name = 'FavouritesRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i19.FavouritesScreen();
+      return const _i16.FavouritesScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i20.HomeScreen]
-class HomeRoute extends _i36.PageRouteInfo<void> {
-  const HomeRoute({List<_i36.PageRouteInfo>? children})
+/// [_i17.HomeScreen]
+class HomeRoute extends _i33.PageRouteInfo<void> {
+  const HomeRoute({List<_i33.PageRouteInfo>? children})
     : super(HomeRoute.name, initialChildren: children);
 
   static const String name = 'HomeRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i20.HomeScreen();
+      return const _i17.HomeScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i21.LibraryScreen]
-class LibraryRoute extends _i36.PageRouteInfo<void> {
-  const LibraryRoute({List<_i36.PageRouteInfo>? children})
+/// [_i18.LibraryScreen]
+class LibraryRoute extends _i33.PageRouteInfo<void> {
+  const LibraryRoute({List<_i33.PageRouteInfo>? children})
     : super(LibraryRoute.name, initialChildren: children);
 
   static const String name = 'LibraryRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i21.LibraryScreen();
+      return const _i18.LibraryScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i22.LibrarySearchScreen]
-class LibrarySearchRoute extends _i36.PageRouteInfo<LibrarySearchRouteArgs> {
+/// [_i19.LibrarySearchScreen]
+class LibrarySearchRoute extends _i33.PageRouteInfo<LibrarySearchRouteArgs> {
   LibrarySearchRoute({
     String? query,
     List<String>? parentId,
     bool? favourites,
-    _i40.SortingOrder? sortOrder,
-    _i40.SortingOptions? sortingOptions,
-    Map<_i38.FladderItemType, bool>? types,
+    _i37.SortingOrder? sortOrder,
+    _i37.SortingOptions? sortingOptions,
+    Map<_i35.FladderItemType, bool>? types,
     Map<String, bool>? genres,
-    Map<_i41.Studio, bool>? studios,
-    Map<_i42.ItemFilter, bool>? itemFilters,
+    Map<_i38.Studio, bool>? studios,
+    Map<_i39.ItemFilter, bool>? itemFilters,
     Map<String, bool>? tags,
     Map<int, bool>? years,
     bool? recursive,
     bool? isDefault,
-    _i39.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i36.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          LibrarySearchRoute.name,
          args: LibrarySearchRouteArgs(
@@ -546,7 +496,7 @@ class LibrarySearchRoute extends _i36.PageRouteInfo<LibrarySearchRouteArgs> {
 
   static const String name = 'LibrarySearchRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -567,7 +517,7 @@ class LibrarySearchRoute extends _i36.PageRouteInfo<LibrarySearchRouteArgs> {
           isDefault: queryParams.optBool('isDefault'),
         ),
       );
-      return _i22.LibrarySearchScreen(
+      return _i19.LibrarySearchScreen(
         query: args.query,
         parentId: args.parentId,
         favourites: args.favourites,
@@ -611,17 +561,17 @@ class LibrarySearchRouteArgs {
 
   final bool? favourites;
 
-  final _i40.SortingOrder? sortOrder;
+  final _i37.SortingOrder? sortOrder;
 
-  final _i40.SortingOptions? sortingOptions;
+  final _i37.SortingOptions? sortingOptions;
 
-  final Map<_i38.FladderItemType, bool>? types;
+  final Map<_i35.FladderItemType, bool>? types;
 
   final Map<String, bool>? genres;
 
-  final Map<_i41.Studio, bool>? studios;
+  final Map<_i38.Studio, bool>? studios;
 
-  final Map<_i42.ItemFilter, bool>? itemFilters;
+  final Map<_i39.ItemFilter, bool>? itemFilters;
 
   final Map<String, bool>? tags;
 
@@ -631,7 +581,7 @@ class LibrarySearchRouteArgs {
 
   final bool? isDefault;
 
-  final _i39.Key? key;
+  final _i36.Key? key;
 
   @override
   String toString() {
@@ -643,25 +593,25 @@ class LibrarySearchRouteArgs {
     if (identical(this, other)) return true;
     if (other is! LibrarySearchRouteArgs) return false;
     return query == other.query &&
-        const _i43.ListEquality<String>().equals(parentId, other.parentId) &&
+        const _i40.ListEquality<String>().equals(parentId, other.parentId) &&
         favourites == other.favourites &&
         sortOrder == other.sortOrder &&
         sortingOptions == other.sortingOptions &&
-        const _i43.MapEquality<_i38.FladderItemType, bool>().equals(
+        const _i40.MapEquality<_i35.FladderItemType, bool>().equals(
           types,
           other.types,
         ) &&
-        const _i43.MapEquality<String, bool>().equals(genres, other.genres) &&
-        const _i43.MapEquality<_i41.Studio, bool>().equals(
+        const _i40.MapEquality<String, bool>().equals(genres, other.genres) &&
+        const _i40.MapEquality<_i38.Studio, bool>().equals(
           studios,
           other.studios,
         ) &&
-        const _i43.MapEquality<_i42.ItemFilter, bool>().equals(
+        const _i40.MapEquality<_i39.ItemFilter, bool>().equals(
           itemFilters,
           other.itemFilters,
         ) &&
-        const _i43.MapEquality<String, bool>().equals(tags, other.tags) &&
-        const _i43.MapEquality<int, bool>().equals(years, other.years) &&
+        const _i40.MapEquality<String, bool>().equals(tags, other.tags) &&
+        const _i40.MapEquality<int, bool>().equals(years, other.years) &&
         recursive == other.recursive &&
         isDefault == other.isDefault &&
         key == other.key;
@@ -670,28 +620,28 @@ class LibrarySearchRouteArgs {
   @override
   int get hashCode =>
       query.hashCode ^
-      const _i43.ListEquality<String>().hash(parentId) ^
+      const _i40.ListEquality<String>().hash(parentId) ^
       favourites.hashCode ^
       sortOrder.hashCode ^
       sortingOptions.hashCode ^
-      const _i43.MapEquality<_i38.FladderItemType, bool>().hash(types) ^
-      const _i43.MapEquality<String, bool>().hash(genres) ^
-      const _i43.MapEquality<_i41.Studio, bool>().hash(studios) ^
-      const _i43.MapEquality<_i42.ItemFilter, bool>().hash(itemFilters) ^
-      const _i43.MapEquality<String, bool>().hash(tags) ^
-      const _i43.MapEquality<int, bool>().hash(years) ^
+      const _i40.MapEquality<_i35.FladderItemType, bool>().hash(types) ^
+      const _i40.MapEquality<String, bool>().hash(genres) ^
+      const _i40.MapEquality<_i38.Studio, bool>().hash(studios) ^
+      const _i40.MapEquality<_i39.ItemFilter, bool>().hash(itemFilters) ^
+      const _i40.MapEquality<String, bool>().hash(tags) ^
+      const _i40.MapEquality<int, bool>().hash(years) ^
       recursive.hashCode ^
       isDefault.hashCode ^
       key.hashCode;
 }
 
 /// generated route for
-/// [_i23.LiveTvScreen]
-class LiveTvRoute extends _i36.PageRouteInfo<LiveTvRouteArgs> {
+/// [_i20.LiveTvScreen]
+class LiveTvRoute extends _i33.PageRouteInfo<LiveTvRouteArgs> {
   LiveTvRoute({
     String viewId = "",
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          LiveTvRoute.name,
          args: LiveTvRouteArgs(viewId: viewId, key: key),
@@ -701,7 +651,7 @@ class LiveTvRoute extends _i36.PageRouteInfo<LiveTvRouteArgs> {
 
   static const String name = 'LiveTvRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -709,7 +659,7 @@ class LiveTvRoute extends _i36.PageRouteInfo<LiveTvRouteArgs> {
         orElse: () =>
             LiveTvRouteArgs(viewId: queryParams.getString('viewId', "")),
       );
-      return _i23.LiveTvScreen(viewId: args.viewId, key: args.key);
+      return _i20.LiveTvScreen(viewId: args.viewId, key: args.key);
     },
   );
 }
@@ -719,7 +669,7 @@ class LiveTvRouteArgs {
 
   final String viewId;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -738,28 +688,28 @@ class LiveTvRouteArgs {
 }
 
 /// generated route for
-/// [_i24.LockScreen]
-class LockRoute extends _i36.PageRouteInfo<void> {
-  const LockRoute({List<_i36.PageRouteInfo>? children})
+/// [_i21.LockScreen]
+class LockRoute extends _i33.PageRouteInfo<void> {
+  const LockRoute({List<_i33.PageRouteInfo>? children})
     : super(LockRoute.name, initialChildren: children);
 
   static const String name = 'LockRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i24.LockScreen();
+      return const _i21.LockScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i25.LoginScreen]
-class LoginRoute extends _i36.PageRouteInfo<LoginRouteArgs> {
+/// [_i22.LoginScreen]
+class LoginRoute extends _i33.PageRouteInfo<LoginRouteArgs> {
   LoginRoute({
     String? authLink,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          LoginRoute.name,
          args: LoginRouteArgs(authLink: authLink, key: key),
@@ -769,7 +719,7 @@ class LoginRoute extends _i36.PageRouteInfo<LoginRouteArgs> {
 
   static const String name = 'LoginRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -777,7 +727,7 @@ class LoginRoute extends _i36.PageRouteInfo<LoginRouteArgs> {
         orElse: () =>
             LoginRouteArgs(authLink: queryParams.optString('authLink')),
       );
-      return _i25.LoginScreen(authLink: args.authLink, key: args.key);
+      return _i22.LoginScreen(authLink: args.authLink, key: args.key);
     },
   );
 }
@@ -787,7 +737,7 @@ class LoginRouteArgs {
 
   final String? authLink;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -806,14 +756,14 @@ class LoginRouteArgs {
 }
 
 /// generated route for
-/// [_i26.PhotoViewerScreen]
-class PhotoViewerRoute extends _i36.PageRouteInfo<PhotoViewerRouteArgs> {
+/// [_i23.PhotoViewerScreen]
+class PhotoViewerRoute extends _i33.PageRouteInfo<PhotoViewerRouteArgs> {
   PhotoViewerRoute({
-    List<_i44.PhotoModel>? items,
+    List<_i41.PhotoModel>? items,
     String? selected,
-    _i45.PhotoQueueSource? photoQueueSource,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i42.PhotoQueueSource? photoQueueSource,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          PhotoViewerRoute.name,
          args: PhotoViewerRouteArgs(
@@ -828,7 +778,7 @@ class PhotoViewerRoute extends _i36.PageRouteInfo<PhotoViewerRouteArgs> {
 
   static const String name = 'PhotoViewerRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -836,7 +786,7 @@ class PhotoViewerRoute extends _i36.PageRouteInfo<PhotoViewerRouteArgs> {
         orElse: () =>
             PhotoViewerRouteArgs(selected: queryParams.optString('selectedId')),
       );
-      return _i26.PhotoViewerScreen(
+      return _i23.PhotoViewerScreen(
         items: args.items,
         selected: args.selected,
         photoQueueSource: args.photoQueueSource,
@@ -854,13 +804,13 @@ class PhotoViewerRouteArgs {
     this.key,
   });
 
-  final List<_i44.PhotoModel>? items;
+  final List<_i41.PhotoModel>? items;
 
   final String? selected;
 
-  final _i45.PhotoQueueSource? photoQueueSource;
+  final _i42.PhotoQueueSource? photoQueueSource;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -871,7 +821,7 @@ class PhotoViewerRouteArgs {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! PhotoViewerRouteArgs) return false;
-    return const _i43.ListEquality<_i44.PhotoModel>().equals(
+    return const _i40.ListEquality<_i41.PhotoModel>().equals(
           items,
           other.items,
         ) &&
@@ -882,53 +832,53 @@ class PhotoViewerRouteArgs {
 
   @override
   int get hashCode =>
-      const _i43.ListEquality<_i44.PhotoModel>().hash(items) ^
+      const _i40.ListEquality<_i41.PhotoModel>().hash(items) ^
       selected.hashCode ^
       photoQueueSource.hashCode ^
       key.hashCode;
 }
 
 /// generated route for
-/// [_i27.PlayerSettingsPage]
-class PlayerSettingsRoute extends _i36.PageRouteInfo<void> {
-  const PlayerSettingsRoute({List<_i36.PageRouteInfo>? children})
+/// [_i24.PlayerSettingsPage]
+class PlayerSettingsRoute extends _i33.PageRouteInfo<void> {
+  const PlayerSettingsRoute({List<_i33.PageRouteInfo>? children})
     : super(PlayerSettingsRoute.name, initialChildren: children);
 
   static const String name = 'PlayerSettingsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i27.PlayerSettingsPage();
+      return const _i24.PlayerSettingsPage();
     },
   );
 }
 
 /// generated route for
-/// [_i28.ProfileSettingsPage]
-class ProfileSettingsRoute extends _i36.PageRouteInfo<void> {
-  const ProfileSettingsRoute({List<_i36.PageRouteInfo>? children})
+/// [_i25.ProfileSettingsPage]
+class ProfileSettingsRoute extends _i33.PageRouteInfo<void> {
+  const ProfileSettingsRoute({List<_i33.PageRouteInfo>? children})
     : super(ProfileSettingsRoute.name, initialChildren: children);
 
   static const String name = 'ProfileSettingsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i28.ProfileSettingsPage();
+      return const _i25.ProfileSettingsPage();
     },
   );
 }
 
 /// generated route for
-/// [_i29.SeerrDetailsScreen]
-class SeerrDetailsRoute extends _i36.PageRouteInfo<SeerrDetailsRouteArgs> {
+/// [_i26.SeerrDetailsScreen]
+class SeerrDetailsRoute extends _i33.PageRouteInfo<SeerrDetailsRouteArgs> {
   SeerrDetailsRoute({
     required String mediaType,
     required int tmdbId,
-    _i46.SeerrDashboardPosterModel? poster,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i43.SeerrDashboardPosterModel? poster,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          SeerrDetailsRoute.name,
          args: SeerrDetailsRouteArgs(
@@ -943,7 +893,7 @@ class SeerrDetailsRoute extends _i36.PageRouteInfo<SeerrDetailsRouteArgs> {
 
   static const String name = 'SeerrDetailsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final pathParams = data.inheritedPathParams;
@@ -953,7 +903,7 @@ class SeerrDetailsRoute extends _i36.PageRouteInfo<SeerrDetailsRouteArgs> {
           tmdbId: pathParams.getInt('tmdbId'),
         ),
       );
-      return _i29.SeerrDetailsScreen(
+      return _i26.SeerrDetailsScreen(
         mediaType: args.mediaType,
         tmdbId: args.tmdbId,
         poster: args.poster,
@@ -975,9 +925,9 @@ class SeerrDetailsRouteArgs {
 
   final int tmdbId;
 
-  final _i46.SeerrDashboardPosterModel? poster;
+  final _i43.SeerrDashboardPosterModel? poster;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -1000,29 +950,29 @@ class SeerrDetailsRouteArgs {
 }
 
 /// generated route for
-/// [_i30.SeerrScreen]
-class SeerrRoute extends _i36.PageRouteInfo<void> {
-  const SeerrRoute({List<_i36.PageRouteInfo>? children})
+/// [_i27.SeerrScreen]
+class SeerrRoute extends _i33.PageRouteInfo<void> {
+  const SeerrRoute({List<_i33.PageRouteInfo>? children})
     : super(SeerrRoute.name, initialChildren: children);
 
   static const String name = 'SeerrRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i30.SeerrScreen();
+      return const _i27.SeerrScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i31.SeerrSearchScreen]
-class SeerrSearchRoute extends _i36.PageRouteInfo<SeerrSearchRouteArgs> {
+/// [_i28.SeerrSearchScreen]
+class SeerrSearchRoute extends _i33.PageRouteInfo<SeerrSearchRouteArgs> {
   SeerrSearchRoute({
-    _i47.SeerrSearchMode? mode,
+    _i44.SeerrSearchMode? mode,
     int? yearGte,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          SeerrSearchRoute.name,
          args: SeerrSearchRouteArgs(mode: mode, yearGte: yearGte, key: key),
@@ -1032,7 +982,7 @@ class SeerrSearchRoute extends _i36.PageRouteInfo<SeerrSearchRouteArgs> {
 
   static const String name = 'SeerrSearchRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final queryParams = data.queryParams;
@@ -1042,7 +992,7 @@ class SeerrSearchRoute extends _i36.PageRouteInfo<SeerrSearchRouteArgs> {
           yearGte: queryParams.optInt('yearGte'),
         ),
       );
-      return _i31.SeerrSearchScreen(
+      return _i28.SeerrSearchScreen(
         mode: args.mode,
         yearGte: args.yearGte,
         key: args.key,
@@ -1054,11 +1004,11 @@ class SeerrSearchRoute extends _i36.PageRouteInfo<SeerrSearchRouteArgs> {
 class SeerrSearchRouteArgs {
   const SeerrSearchRouteArgs({this.mode, this.yearGte, this.key});
 
-  final _i47.SeerrSearchMode? mode;
+  final _i44.SeerrSearchMode? mode;
 
   final int? yearGte;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -1077,44 +1027,44 @@ class SeerrSearchRouteArgs {
 }
 
 /// generated route for
-/// [_i32.SettingsScreen]
-class SettingsRoute extends _i36.PageRouteInfo<void> {
-  const SettingsRoute({List<_i36.PageRouteInfo>? children})
+/// [_i29.SettingsScreen]
+class SettingsRoute extends _i33.PageRouteInfo<void> {
+  const SettingsRoute({List<_i33.PageRouteInfo>? children})
     : super(SettingsRoute.name, initialChildren: children);
 
   static const String name = 'SettingsRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i32.SettingsScreen();
+      return const _i29.SettingsScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i33.SettingsSelectionScreen]
-class SettingsSelectionRoute extends _i36.PageRouteInfo<void> {
-  const SettingsSelectionRoute({List<_i36.PageRouteInfo>? children})
+/// [_i30.SettingsSelectionScreen]
+class SettingsSelectionRoute extends _i33.PageRouteInfo<void> {
+  const SettingsSelectionRoute({List<_i33.PageRouteInfo>? children})
     : super(SettingsSelectionRoute.name, initialChildren: children);
 
   static const String name = 'SettingsSelectionRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i33.SettingsSelectionScreen();
+      return const _i30.SettingsSelectionScreen();
     },
   );
 }
 
 /// generated route for
-/// [_i34.SplashScreen]
-class SplashRoute extends _i36.PageRouteInfo<SplashRouteArgs> {
+/// [_i31.SplashScreen]
+class SplashRoute extends _i33.PageRouteInfo<SplashRouteArgs> {
   SplashRoute({
     dynamic Function(bool)? loggedIn,
-    _i37.Key? key,
-    List<_i36.PageRouteInfo>? children,
+    _i34.Key? key,
+    List<_i33.PageRouteInfo>? children,
   }) : super(
          SplashRoute.name,
          args: SplashRouteArgs(loggedIn: loggedIn, key: key),
@@ -1123,13 +1073,13 @@ class SplashRoute extends _i36.PageRouteInfo<SplashRouteArgs> {
 
   static const String name = 'SplashRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
       final args = data.argsAs<SplashRouteArgs>(
         orElse: () => const SplashRouteArgs(),
       );
-      return _i34.SplashScreen(loggedIn: args.loggedIn, key: args.key);
+      return _i31.SplashScreen(loggedIn: args.loggedIn, key: args.key);
     },
   );
 }
@@ -1139,7 +1089,7 @@ class SplashRouteArgs {
 
   final dynamic Function(bool)? loggedIn;
 
-  final _i37.Key? key;
+  final _i34.Key? key;
 
   @override
   String toString() {
@@ -1158,17 +1108,17 @@ class SplashRouteArgs {
 }
 
 /// generated route for
-/// [_i35.SyncedScreen]
-class SyncedRoute extends _i36.PageRouteInfo<void> {
-  const SyncedRoute({List<_i36.PageRouteInfo>? children})
+/// [_i32.SyncedScreen]
+class SyncedRoute extends _i33.PageRouteInfo<void> {
+  const SyncedRoute({List<_i33.PageRouteInfo>? children})
     : super(SyncedRoute.name, initialChildren: children);
 
   static const String name = 'SyncedRoute';
 
-  static _i36.PageInfo page = _i36.PageInfo(
+  static _i33.PageInfo page = _i33.PageInfo(
     name,
     builder: (data) {
-      return const _i35.SyncedScreen();
+      return const _i32.SyncedScreen();
     },
   );
 }

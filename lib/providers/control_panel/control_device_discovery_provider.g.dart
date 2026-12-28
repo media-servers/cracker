@@ -8,13 +8,22 @@ part of 'control_device_discovery_provider.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
+/// Discovers Jellyfin Live TV tuner devices (`TunerHostInfo`, e.g. HDHomeRun)
+/// via the Jellyfin server API. Separate from `cast_relay_provider.dart`,
+/// which discovers LAN Cast/DIAL/DLNA playback receivers on the phone's Wi-Fi.
 
 @ProviderFor(ControlDeviceDiscovery)
 final controlDeviceDiscoveryProvider = ControlDeviceDiscoveryProvider._();
 
+/// Discovers Jellyfin Live TV tuner devices (`TunerHostInfo`, e.g. HDHomeRun)
+/// via the Jellyfin server API. Separate from `cast_relay_provider.dart`,
+/// which discovers LAN Cast/DIAL/DLNA playback receivers on the phone's Wi-Fi.
 final class ControlDeviceDiscoveryProvider
     extends
         $NotifierProvider<ControlDeviceDiscovery, ControlDeviceDiscoveryModel> {
+  /// Discovers Jellyfin Live TV tuner devices (`TunerHostInfo`, e.g. HDHomeRun)
+  /// via the Jellyfin server API. Separate from `cast_relay_provider.dart`,
+  /// which discovers LAN Cast/DIAL/DLNA playback receivers on the phone's Wi-Fi.
   ControlDeviceDiscoveryProvider._()
     : super(
         from: null,
@@ -44,6 +53,10 @@ final class ControlDeviceDiscoveryProvider
 
 String _$controlDeviceDiscoveryHash() =>
     r'dd57121bd506f29c2cafeb030b9dc68828ffccc5';
+
+/// Discovers Jellyfin Live TV tuner devices (`TunerHostInfo`, e.g. HDHomeRun)
+/// via the Jellyfin server API. Separate from `cast_relay_provider.dart`,
+/// which discovers LAN Cast/DIAL/DLNA playback receivers on the phone's Wi-Fi.
 
 abstract class _$ControlDeviceDiscovery
     extends $Notifier<ControlDeviceDiscoveryModel> {

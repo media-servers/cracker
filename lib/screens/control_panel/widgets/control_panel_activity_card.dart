@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 
 import 'package:fladder/providers/control_panel/control_activity_provider.dart';
@@ -13,7 +14,7 @@ import 'package:fladder/util/localization_helper.dart';
 import 'package:fladder/widgets/shared/ensure_visible.dart';
 import 'package:fladder/widgets/shared/trick_play_image.dart';
 
-class ControlPanelActivityCard extends StatefulWidget {
+class ControlPanelActivityCard extends ConsumerStatefulWidget {
   final ControlActivityModel activity;
   const ControlPanelActivityCard({
     required this.activity,
@@ -21,11 +22,58 @@ class ControlPanelActivityCard extends StatefulWidget {
   });
 
   @override
-  State<ControlPanelActivityCard> createState() => _ControlPanelActivityCardState();
+  ConsumerState<ControlPanelActivityCard> createState() => _ControlPanelActivityCardState();
 }
 
-class _ControlPanelActivityCardState extends State<ControlPanelActivityCard> {
+class _ControlPanelActivityCardState extends ConsumerState<ControlPanelActivityCard> {
   bool expanded = false;
+
+  Future<void> _showSendMessageDialog(BuildContext context, String sessionId) async {
+    final headerCtrl = TextEditingController(text: 'Message from Admin');
+    final textCtrl = TextEditingController();
+    final sent = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Send Message'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 10,
+          children: [
+            TextField(
+              controller: headerCtrl,
+              decoration: const InputDecoration(labelText: 'Title', border: OutlineInputBorder(), isDense: true),
+            ),
+            TextField(
+              controller: textCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(labelText: 'Message', border: OutlineInputBorder(), isDense: true),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+    final header = headerCtrl.text.trim();
+    final text = textCtrl.text.trim();
+    headerCtrl.dispose();
+    textCtrl.dispose();
+    if (sent != true || text.isEmpty || !context.mounted) return;
+    final ok = await ref.read(controlActivityProvider.notifier).sendMessage(
+          sessionId,
+          header: header.isEmpty ? 'Message' : header,
+          text: text,
+        );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ok ? 'Message sent.' : 'Failed to send message.')),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -258,6 +306,42 @@ class _ControlPanelActivityCardState extends State<ControlPanelActivityCard> {
                               textAlign: TextAlign.start,
                               maxLines: 1,
                             ),
+                            if (widget.activity.sessionId != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      icon: const Icon(IconsaxPlusLinear.message, size: 16),
+                                      label: const Text('Message'),
+                                      onPressed: () =>
+                                          _showSendMessageDialog(context, widget.activity.sessionId!),
+                                    ),
+                                    OutlinedButton.icon(
+                                      icon: Icon(
+                                        IconsaxPlusLinear.stop,
+                                        size: 16,
+                                        color: Theme.of(context).colorScheme.error,
+                                      ),
+                                      label: Text(
+                                        'Stop',
+                                        style: TextStyle(color: Theme.of(context).colorScheme.error),
+                                      ),
+                                      onPressed: () async {
+                                        final ok = await ref
+                                            .read(controlActivityProvider.notifier)
+                                            .stopSession(widget.activity.sessionId!);
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(content: Text(ok ? 'Playback stopped.' : 'Failed to stop session.')),
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
                           ],
                         ),
                       ),

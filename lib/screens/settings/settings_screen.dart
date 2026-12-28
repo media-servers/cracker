@@ -152,14 +152,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               icon: deviceIcon,
               onTap: () => navigateTo(const ClientSettingsRoute()),
             ),
-            if (isAdmin) ...[
-              SettingsListTile(
-                label: const Text('Admin Dashboard'),
-                subLabel: const Text('Server info, sessions, tasks, users, plugins & settings'),
-                selected: false,
-                icon: IconsaxPlusLinear.shield_security,
-                onTap: () => const AdminShellRoute().navigate(context),
-              ),
+            if (isAdmin)
               SettingsListTile(
                 label: Text(context.localized.controlPanel),
                 subLabel: Text(context.localized.controlPanelDesc),
@@ -167,7 +160,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 icon: IconsaxPlusLinear.chart_3,
                 onTap: () => const ControlPanelSelectionRoute().navigate(context),
               ),
-            ],
             SettingsListTile(
               label: Text(context.localized.settingsProfileTitle),
               subLabel: Text(context.localized.settingsProfileDesc),

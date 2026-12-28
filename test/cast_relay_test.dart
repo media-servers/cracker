@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fladder/providers/cast/cast_relay_provider.dart';
+import 'package:fladder/providers/cast/dlna_client.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 void main() {
@@ -166,6 +167,72 @@ void main() {
         ),
         '192.168.1.25',
       );
+    });
+  });
+
+  group('DlnaClient (AVTransport:1 SOAP)', () {
+    test('parses and resolves AVTransport controlURL from UPnP XML', () {
+      const xml = '''
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType>
+        <controlURL>/upnp/control/rendercontrol1</controlURL>
+      </service>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control/avtransport1</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>
+''';
+      final ctrl = DlnaClient.parseAvTransportControlUrl(
+        xml,
+        Uri.parse('http://192.168.1.42:49152/description.xml'),
+      );
+      expect(ctrl, 'http://192.168.1.42:49152/upnp/control/avtransport1');
+    });
+
+    test('executes SetAVTransportURI, Play, Pause, and Stop SOAP actions', () async {
+      final actions = <String>[];
+      final bodies = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        actions.add(req.headers.value('soapaction') ?? '');
+        bodies.add(await utf8.decoder.bind(req).join());
+        req.response.statusCode = HttpStatus.ok;
+        req.response.write('<s:Envelope/>');
+        await req.response.close();
+      });
+
+      final client = DlnaClient();
+      try {
+        final ctrlUrl = 'http://127.0.0.1:${server.port}/upnp/control/avtransport1';
+        await client.loadAndPlay(
+          controlUrl: ctrlUrl,
+          mediaUrl: 'http://192.168.1.10:8080/abc/media.mp4?t=1&x=2',
+          title: 'Movie & More',
+          contentType: 'video/mp4',
+        );
+        await client.pause();
+        await client.play();
+        await client.stop();
+
+        expect(actions, [
+          '"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#Play"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#Pause"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#Play"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#Stop"',
+        ]);
+        expect(bodies.first, contains('Movie &amp;amp; More'));
+        expect(bodies.first, contains('DLNA.ORG_OP=01'));
+      } finally {
+        client.disconnect();
+        await server.close(force: true);
+      }
     });
   });
 }

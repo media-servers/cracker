@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import 'package:fladder/providers/cast/cast_v2_client.dart';
+import 'package:fladder/providers/cast/dlna_client.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 enum CastReceiverKind { googleCast, dial, dlna }
@@ -33,7 +34,8 @@ class CastReceiver {
   final String? locationUrl;
   final String? searchTarget;
 
-  bool get supportsOneTapCast => kind == CastReceiverKind.googleCast;
+  bool get supportsOneTapCast =>
+      kind == CastReceiverKind.googleCast || kind == CastReceiverKind.dlna;
 
   String get kindLabel => switch (kind) {
         CastReceiverKind.googleCast => 'Google Cast',
@@ -159,11 +161,11 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
 
   final LocalMediaProxy _proxy = LocalMediaProxy();
   final CastV2Client _castClient = CastV2Client();
+  final DlnaClient _dlnaClient = DlnaClient();
   Timer? _scanTimer;
   Timer? _retryTimer;
   RawDatagramSocket? _mdnsSocket;
   RawDatagramSocket? _ssdpSocket;
-  bool _multicastLockHeld = false;
 
   /// Parses a raw SSDP M-SEARCH response into a [CastReceiver].
   /// Returns `null` only for malformed responses or obvious router/gateway devices.
@@ -232,28 +234,6 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     );
   }
 
-  Future<void> _acquireMulticastLock() async {
-    if (!Platform.isAndroid || _multicastLockHeld) return;
-    try {
-      final acquired = await _discoveryChannel.invokeMethod<bool>('acquireMulticastLock');
-      _multicastLockHeld = acquired == true;
-      debugPrint('[CastDiscovery] Android MulticastLock acquired=$_multicastLockHeld');
-    } catch (e) {
-      debugPrint('[CastDiscovery] Failed to acquire Android MulticastLock: $e');
-    }
-  }
-
-  Future<void> _releaseMulticastLock() async {
-    if (!Platform.isAndroid || !_multicastLockHeld) return;
-    try {
-      await _discoveryChannel.invokeMethod<bool>('releaseMulticastLock');
-      _multicastLockHeld = false;
-      debugPrint('[CastDiscovery] Android MulticastLock released');
-    } catch (e) {
-      debugPrint('[CastDiscovery] Failed to release Android MulticastLock: $e');
-    }
-  }
-
   /// Opens Android's native Cast / Wireless Display (Miracast) settings page.
   Future<bool> openSystemCastSettings() async {
     if (!Platform.isAndroid) return false;
@@ -269,6 +249,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
   @override
   void dispose() {
     _stopScan();
+    _dlnaClient.disconnect();
     _castClient.dispose();
     _proxy.stop();
     super.dispose();
@@ -283,7 +264,6 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     _mdnsSocket = null;
     _ssdpSocket?.close();
     _ssdpSocket = null;
-    unawaited(_releaseMulticastLock());
   }
 
   Future<void> _enrichFromLocationXml(
@@ -499,8 +479,6 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     }
 
     // Non-Android fallback: pure-Dart RawDatagramSocket mDNS + SSDP scan.
-    await _acquireMulticastLock();
-
     // 1. mDNS scan for Google Cast / Android TV / Chromecast
     try {
       final mdnsAddr = InternetAddress('224.0.0.251');
@@ -629,9 +607,9 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     }
   }
 
-  /// True one-tap Cast: starts LocalMediaProxy on the receiver's subnet,
-  /// connects via CastV2 TLS (port 8009), launches Default Media Receiver,
-  /// and begins playback immediately.
+  /// True one-tap Cast: starts LocalMediaProxy on the physical Wi-Fi LAN,
+  /// then casts via CastV2 TLS (Google Cast) or DLNA `AVTransport:1` SOAP
+  /// (Smart TVs / DLNA renderers / Fire TV devices exposing UPnP).
   Future<bool> castToReceiver(
     CastReceiver receiver, {
     required String upstreamUrl,
@@ -652,49 +630,102 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     );
     if (relayUrl == null) return false;
 
-    if (!receiver.supportsOneTapCast) {
-      // DLNA receivers can use the generated LAN relay URL directly.
-      state = state.copyWith(loading: false);
-      return true;
+    if (receiver.kind == CastReceiverKind.googleCast) {
+      _dlnaClient.disconnect();
+      try {
+        await _castClient.connect(receiver.host, port: receiver.port);
+        await _castClient.loadMedia(
+          mediaUrl: relayUrl,
+          contentType: state.contentType,
+          title: title,
+          subtitleVttUrl: state.subtitleVttUrl,
+        );
+        state = state.copyWith(
+          loading: false,
+          casting: true,
+          castPlayerState: state.castPlayerState ?? 'PLAYING',
+        );
+        return true;
+      } catch (e) {
+        state = state.copyWith(
+          loading: false,
+          casting: false,
+          error: 'Cast to ${receiver.name} failed: $e',
+        );
+        return false;
+      }
     }
 
-    try {
-      await _castClient.connect(receiver.host, port: receiver.port);
-      await _castClient.loadMedia(
-        mediaUrl: relayUrl,
-        contentType: state.contentType,
-        title: title,
-        subtitleVttUrl: state.subtitleVttUrl,
-      );
-      state = state.copyWith(
-        loading: false,
-        casting: true,
-        castPlayerState: state.castPlayerState ?? 'PLAYING',
-      );
-      return true;
-    } catch (e) {
-      state = state.copyWith(
-        loading: false,
-        casting: false,
-        error: 'Cast to ${receiver.name} failed: $e',
-      );
-      return false;
+    // DLNA (and DIAL/Fire TV if it exposes an AVTransport:1 controlURL).
+    final loc = receiver.locationUrl;
+    if (loc != null && loc.isNotEmpty) {
+      try {
+        final controlUrl = await _dlnaClient.resolveControlUrl(loc);
+        if (controlUrl != null) {
+          await _castClient.disconnect();
+          await _dlnaClient.loadAndPlay(
+            controlUrl: controlUrl,
+            mediaUrl: relayUrl,
+            title: title,
+            contentType: state.contentType,
+          );
+          state = state.copyWith(
+            loading: false,
+            casting: true,
+            castPlayerState: 'PLAYING',
+          );
+          return true;
+        }
+      } catch (e) {
+        state = state.copyWith(
+          loading: false,
+          casting: false,
+          error: 'DLNA cast to ${receiver.name} failed: $e',
+        );
+        return false;
+      }
     }
+
+    // DIAL-only receiver without AVTransport: leave the LAN relay ready to share/copy.
+    state = state.copyWith(loading: false);
+    return true;
   }
 
-  Future<void> castPlay() => _castClient.play();
-  Future<void> castPause() => _castClient.pause();
+  Future<void> castPlay() async {
+    if (_dlnaClient.isConnected) {
+      await _dlnaClient.play();
+      if (mounted) state = state.copyWith(castPlayerState: 'PLAYING');
+      return;
+    }
+    await _castClient.play();
+  }
+
+  Future<void> castPause() async {
+    if (_dlnaClient.isConnected) {
+      await _dlnaClient.pause();
+      if (mounted) state = state.copyWith(castPlayerState: 'PAUSED');
+      return;
+    }
+    await _castClient.pause();
+  }
+
   Future<void> castStop() async {
-    await _castClient.stop();
+    if (_dlnaClient.isConnected) {
+      await _dlnaClient.stop();
+    } else {
+      await _castClient.stop();
+    }
     if (mounted) state = state.copyWith(castPlayerState: 'IDLE');
   }
 
   Future<void> castDisconnect() async {
+    _dlnaClient.disconnect();
     await _castClient.disconnect();
     if (mounted) state = state.copyWith(casting: false, clearCastState: true, clearSelected: true);
   }
 
   Future<void> stopRelay() async {
+    _dlnaClient.disconnect();
     await _castClient.disconnect();
     await _proxy.stop();
     state = CastRelayState(receivers: state.receivers, scanning: state.scanning);
