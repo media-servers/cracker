@@ -505,12 +505,7 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> with WidgetsBin
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                'Direct LAN relay from this phone (works while Tailscale VPN stays connected for upstream media).',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               // Cast to Laptop / Web Browser card (zero third-party apps)
               Card(
                 color: theme.colorScheme.surfaceContainerHigh,
@@ -635,8 +630,10 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> with WidgetsBin
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Text(
                     state.scanning
-                        ? 'Searching Wi-Fi via NSD, mDNS & SSDP for Google Cast, Fire TV & DLNA...'
-                        : 'No TV receivers found yet. Ensure your phone and TV share the same Wi-Fi (not guest/isolated AP), then tap Refresh or use the Laptop / Web Browser link above.',
+                        ? 'Scanning Wi-Fi for Google Cast, Fire TV & DLNA...'
+                        : 'No receivers found on this Wi-Fi — tap Refresh or use the browser link above.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 )
@@ -742,66 +739,80 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> with WidgetsBin
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: _urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Jellyfin stream URL (auto-detected)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+              const SizedBox(height: 8),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 6, bottom: 8),
+                shape: const Border(),
+                collapsedShape: const Border(),
+                title: Text(
+                  'Advanced',
+                  style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _hostCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Receiver IP (optional, picks matching subnet)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (state.isRunning && state.relayUrl != null) ...[
-                Card(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Direct LAN Stream URL (${state.contentType})', style: theme.textTheme.labelMedium),
-                        const SizedBox(height: 4),
-                        SelectableText(
-                          state.relayUrl!,
-                          style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            FilledButton.tonalIcon(
-                              icon: const Icon(IconsaxPlusLinear.copy, size: 16),
-                              label: const Text('Copy URL'),
-                              onPressed: () => _copy(state.relayUrl!, 'Relay URL'),
-                            ),
-                            if (state.subtitleVttUrl != null)
-                              OutlinedButton.icon(
-                                icon: const Icon(IconsaxPlusLinear.subtitle, size: 16),
-                                label: const Text('Copy VTT'),
-                                onPressed: () => _copy(state.subtitleVttUrl!, 'WebVTT subtitle URL'),
-                              ),
-                          ],
-                        ),
-                      ],
+                children: [
+                  Text(
+                    'Direct LAN relay from this phone (works while Tailscale VPN stays connected for upstream media).',
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _urlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Jellyfin stream URL (auto-detected)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _hostCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Receiver IP (optional, picks matching subnet)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (state.isRunning && state.relayUrl != null) ...[
+                    Card(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Direct LAN Stream URL (${state.contentType})', style: theme.textTheme.labelMedium),
+                            const SizedBox(height: 4),
+                            SelectableText(
+                              state.relayUrl!,
+                              style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  icon: const Icon(IconsaxPlusLinear.copy, size: 16),
+                                  label: const Text('Copy URL'),
+                                  onPressed: () => _copy(state.relayUrl!, 'Relay URL'),
+                                ),
+                                if (state.subtitleVttUrl != null)
+                                  OutlinedButton.icon(
+                                    icon: const Icon(IconsaxPlusLinear.subtitle, size: 16),
+                                    label: const Text('Copy VTT'),
+                                    onPressed: () => _copy(state.subtitleVttUrl!, 'WebVTT subtitle URL'),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
                       onPressed: state.loading ? null : _start,
                       icon: state.loading
                           ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
@@ -809,28 +820,34 @@ class _CastRelaySheetState extends ConsumerState<CastRelaySheet> with WidgetsBin
                       label: Text(state.isRunning ? 'Update Relay' : 'Start Relay Server'),
                     ),
                   ),
-                  if (state.isRunning) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: notifier.stopRelay,
-                      icon: Icon(IconsaxPlusLinear.stop_circle, color: theme.colorScheme.error),
-                      label: Text('Stop', style: TextStyle(color: theme.colorScheme.error)),
-                    ),
-                  ],
                 ],
               ),
-              if (Platform.isAndroid) ...[
-                const SizedBox(height: 10),
-                const Divider(),
-                Center(
-                  child: TextButton.icon(
-                    onPressed: notifier.openSystemCastSettings,
-                    icon: Icon(IconsaxPlusLinear.screenmirroring, size: 16, color: theme.colorScheme.onSurfaceVariant),
-                    label: Text(
-                      'Fallback: Android Screen Mirroring (paused on lock)',
-                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                  ),
+              if (state.isRunning || Platform.isAndroid) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (state.isRunning)
+                      OutlinedButton.icon(
+                        onPressed: notifier.stopRelay,
+                        icon: Icon(IconsaxPlusLinear.stop_circle, size: 16, color: theme.colorScheme.error),
+                        label: Text('Stop', style: TextStyle(color: theme.colorScheme.error)),
+                      ),
+                    if (state.isRunning && Platform.isAndroid) const SizedBox(width: 8),
+                    if (Platform.isAndroid)
+                      Expanded(
+                        child: Align(
+                          alignment: state.isRunning ? Alignment.centerRight : Alignment.center,
+                          child: TextButton.icon(
+                            onPressed: notifier.openSystemCastSettings,
+                            icon: Icon(IconsaxPlusLinear.screenmirroring, size: 16, color: theme.colorScheme.onSurfaceVariant),
+                            label: Text(
+                              'Android Screen Mirroring',
+                              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ],

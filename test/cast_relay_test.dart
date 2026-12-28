@@ -180,6 +180,11 @@ void main() {
       expect(LocalMediaProxy.isLanIp('172.32.0.5'), isFalse);
       expect(LocalMediaProxy.isLanIp('100.64.0.5'), isFalse);
       expect(LocalMediaProxy.isLanIp('8.8.8.8'), isFalse);
+      expect(LocalMediaProxy.normalizeIp('::ffff:192.168.0.151'), '192.168.0.151');
+      expect(LocalMediaProxy.isAllowedLanClient('::ffff:192.168.0.151'), isTrue);
+      expect(LocalMediaProxy.isAllowedLanClient('127.0.0.1'), isTrue);
+      expect(LocalMediaProxy.isAllowedLanClient('::ffff:100.64.0.5'), isFalse);
+      expect(LocalMediaProxy.isAllowedLanClient('::ffff:8.8.8.8'), isFalse);
     });
   });
 

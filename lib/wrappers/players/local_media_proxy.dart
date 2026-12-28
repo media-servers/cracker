@@ -199,9 +199,15 @@ class LocalMediaProxy {
 
   Future<HttpServer?> _bind() async {
     try {
-      final server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      HttpServer server;
+      try {
+        server = await HttpServer.bind(InternetAddress.anyIPv4, 8989, shared: true);
+      } catch (e) {
+        _log.fine('Port 8989 busy ($e), falling back to ephemeral port');
+        server = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
+      }
       server.listen(_handle, onError: (error) => _log.warning('Proxy server error: $error'));
-      _log.info('Local media proxy listening on port ${server.port}');
+      _log.info('Local media proxy listening on 0.0.0.0:${server.port}');
       return server;
     } catch (error) {
       _log.severe('Failed to start local media proxy: $error');
@@ -212,6 +218,16 @@ class LocalMediaProxy {
   Future<void> _handle(HttpRequest request) async {
     final segments = request.uri.pathSegments;
     final response = request.response;
+    final rawRemote = request.connectionInfo?.remoteAddress.address ?? '';
+    final remoteIp = normalizeIp(rawRemote);
+    _log.info('Incoming ${request.method} ${request.uri.path} from $rawRemote (normalized=$remoteIp)');
+
+    if (remoteIp.isNotEmpty && !isAllowedLanClient(remoteIp)) {
+      _log.warning('Rejected ${request.method} ${request.uri.path} from $rawRemote: non-LAN / Tailscale IP ($remoteIp)');
+      response.statusCode = HttpStatus.forbidden;
+      await response.close();
+      return;
+    }
 
     // Zero-install LAN Browser / Laptop receiver: GET /r/<code>
     if (request.method == 'GET' &&
@@ -432,9 +448,28 @@ class LocalMediaProxy {
     return first == 100 && second != null && second >= 64 && second <= 127;
   }
 
+  /// Strips IPv6-mapped IPv4 prefix (`::ffff:`) from socket remote addresses.
+  static String normalizeIp(String ip) {
+    final trimmed = ip.trim();
+    if (trimmed.toLowerCase().startsWith('::ffff:')) {
+      return trimmed.substring(7);
+    }
+    return trimmed;
+  }
+
   /// Returns true if [ip] is a private RFC1918 LAN IPv4 address (`10.0.0.0/8`,
   /// `172.16.0.0/12`, `192.168.0.0/16`) and NOT in Tailscale's CGNAT range.
-  static bool isLanIp(String ip) => _isPrivate(ip) && !isTailscaleIp(ip);
+  static bool isLanIp(String ip) {
+    final normalized = normalizeIp(ip);
+    return _isPrivate(normalized) && !isTailscaleIp(normalized);
+  }
+
+  /// Allows local LAN clients and loopback (`127.0.0.1` / `::1`) while
+  /// rejecting Tailscale (`100.64.0.0/10`) and external/non-LAN addresses.
+  static bool isAllowedLanClient(String ip) {
+    final normalized = normalizeIp(ip);
+    return normalized == '127.0.0.1' || normalized == '::1' || isLanIp(normalized);
+  }
 
   /// Picks the local IPv4 the renderer can actually reach. Strictly allows
   /// non-VPN RFC1918 LAN addresses (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`)
@@ -444,14 +479,14 @@ class LocalMediaProxy {
     String? rendererHost,
     String? preferredLanIp,
   }) {
-    final cleanedPreferred = preferredLanIp?.trim();
+    final cleanedPreferred = preferredLanIp != null ? normalizeIp(preferredLanIp) : null;
     if (cleanedPreferred != null &&
         cleanedPreferred.isNotEmpty &&
         isLanIp(cleanedPreferred)) {
       return cleanedPreferred;
     }
 
-    final lanCandidates = candidates.where(isLanIp).toList();
+    final lanCandidates = candidates.map(normalizeIp).where(isLanIp).toList();
 
     final rendererPrefix = _slash24(rendererHost);
     if (rendererPrefix != null) {
@@ -468,7 +503,7 @@ class LocalMediaProxy {
     int? rendererPort,
     String? preferredLanIp,
   }) async {
-    final cleanedPreferred = preferredLanIp?.trim();
+    final cleanedPreferred = preferredLanIp != null ? normalizeIp(preferredLanIp) : null;
     if (cleanedPreferred != null &&
         cleanedPreferred.isNotEmpty &&
         isLanIp(cleanedPreferred)) {
@@ -481,13 +516,24 @@ class LocalMediaProxy {
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      final candidates = [
-        for (final iface in interfaces)
-          if (!iface.name.toLowerCase().contains('tun') &&
-              !iface.name.toLowerCase().contains('tailscale'))
-            for (final addr in iface.addresses)
-              if (isLanIp(addr.address)) addr.address,
-      ];
+      final wlanCandidates = <String>[];
+      final otherCandidates = <String>[];
+      for (final iface in interfaces) {
+        final name = iface.name.toLowerCase();
+        if (name.contains('tun') || name.contains('tailscale') || name.contains('utun')) {
+          continue;
+        }
+        for (final addr in iface.addresses) {
+          final ip = normalizeIp(addr.address);
+          if (!isLanIp(ip)) continue;
+          if (name.startsWith('wlan') || name.startsWith('en') || name.startsWith('wifi')) {
+            wlanCandidates.add(ip);
+          } else {
+            otherCandidates.add(ip);
+          }
+        }
+      }
+      final candidates = [...wlanCandidates, ...otherCandidates];
 
       // Same-subnet match (the interface on the renderer's network).
       final rendererPrefix = _slash24(rendererHost);
