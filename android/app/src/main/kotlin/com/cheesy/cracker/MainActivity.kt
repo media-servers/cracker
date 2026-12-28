@@ -49,10 +49,16 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
         wifiDiscoveryHelper = WifiDiscoveryHelper(applicationContext)
         wifiDiscoveryHelper.start()
 
-        MethodChannel(
+        val castDiscoveryChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.cheesy.cracker/cast_discovery"
-        ).setMethodCallHandler { call, result ->
+        )
+        com.cheesy.cracker.player.ExternalPlaybackService.castActionListener = { action ->
+            runOnUiThread {
+                castDiscoveryChannel.invokeMethod("onCastNotificationAction", action)
+            }
+        }
+        castDiscoveryChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "acquireMulticastLock" -> {
                     result.success(wifiDiscoveryHelper.acquireMulticastLock())
@@ -122,6 +128,34 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                         false
                     }
                     result.success(hasExternal)
+                }
+
+                "startCastRelayService" -> {
+                    val title = call.argument<String>("title") ?: "Cracker Cast"
+                    val isPlaying = call.argument<Boolean>("isPlaying") ?: true
+                    com.cheesy.cracker.player.ExternalPlaybackService.startCastRelay(
+                        applicationContext,
+                        title,
+                        isPlaying,
+                    )
+                    result.success(true)
+                }
+
+                "updateCastRelayService" -> {
+                    val title = call.argument<String>("title") ?: "Cracker Cast"
+                    val isPlaying = call.argument<Boolean>("isPlaying") ?: true
+                    com.cheesy.cracker.player.ExternalPlaybackService.updateState(
+                        applicationContext,
+                        com.cheesy.cracker.player.ExternalPlaybackService.MODE_CAST_RELAY,
+                        title,
+                        isPlaying,
+                    )
+                    result.success(true)
+                }
+
+                "stopCastRelayService" -> {
+                    com.cheesy.cracker.player.ExternalPlaybackService.stop(applicationContext)
+                    result.success(true)
                 }
 
                 else -> result.notImplemented()
@@ -195,6 +229,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     }
 
     override fun onDestroy() {
+        com.cheesy.cracker.player.ExternalPlaybackService.castActionListener = null
         if (::wifiDiscoveryHelper.isInitialized) {
             wifiDiscoveryHelper.stop()
         }

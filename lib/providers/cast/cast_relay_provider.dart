@@ -146,11 +146,64 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     _castClient.onDisconnected = () {
       if (mounted) {
         state = state.copyWith(casting: false, clearCastState: true);
+        unawaited(_stopCastRelayService());
       }
     };
+    if (Platform.isAndroid) {
+      _discoveryChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onCastNotificationAction') {
+          final action = call.arguments as String?;
+          debugPrint('[CastDiscovery] Notification action: $action');
+          if (action == 'play') {
+            await castPlay();
+          } else if (action == 'pause') {
+            await castPause();
+          } else if (action == 'stop') {
+            await stopRelay();
+          }
+        }
+      });
+    }
   }
 
   static const MethodChannel _discoveryChannel = MethodChannel('com.cheesy.cracker/cast_discovery');
+  String _activeTitle = 'Cracker Cast';
+
+  Future<void> _startCastRelayService({String? title, bool isPlaying = true}) async {
+    if (!Platform.isAndroid) return;
+    if (title != null && title.trim().isNotEmpty) {
+      _activeTitle = title.trim();
+    }
+    try {
+      await _discoveryChannel.invokeMethod<bool>('startCastRelayService', {
+        'title': _activeTitle,
+        'isPlaying': isPlaying,
+      });
+    } catch (e) {
+      debugPrint('[CastDiscovery] startCastRelayService failed: $e');
+    }
+  }
+
+  Future<void> _updateCastRelayService({required bool isPlaying}) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _discoveryChannel.invokeMethod<bool>('updateCastRelayService', {
+        'title': _activeTitle,
+        'isPlaying': isPlaying,
+      });
+    } catch (e) {
+      debugPrint('[CastDiscovery] updateCastRelayService failed: $e');
+    }
+  }
+
+  Future<void> _stopCastRelayService() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _discoveryChannel.invokeMethod<bool>('stopCastRelayService');
+    } catch (e) {
+      debugPrint('[CastDiscovery] stopCastRelayService failed: $e');
+    }
+  }
 
   static const List<String> ssdpSearchTargets = [
     'urn:dial-multiscreen-org:service:dial:1',
@@ -249,6 +302,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
   @override
   void dispose() {
     _stopScan();
+    unawaited(_stopCastRelayService());
     _dlnaClient.disconnect();
     _castClient.dispose();
     _proxy.stop();
@@ -597,6 +651,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         upstreamUrl: trimmed,
         contentType: _proxy.contentType,
       );
+      unawaited(_startCastRelayService(isPlaying: state.casting));
       return url;
     } catch (e) {
       state = state.copyWith(
@@ -616,6 +671,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     String title = 'Cracker Stream',
     String? subtitleUpstreamUrl,
   }) async {
+    _activeTitle = title.trim().isNotEmpty ? title.trim() : 'Cracker Cast';
     state = state.copyWith(
       selectedReceiver: receiver,
       loading: true,
@@ -645,6 +701,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
           casting: true,
           castPlayerState: state.castPlayerState ?? 'PLAYING',
         );
+        unawaited(_startCastRelayService(title: title, isPlaying: true));
         return true;
       } catch (e) {
         state = state.copyWith(
@@ -674,6 +731,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
             casting: true,
             castPlayerState: 'PLAYING',
           );
+          unawaited(_startCastRelayService(title: title, isPlaying: true));
           return true;
         }
       } catch (e) {
@@ -688,6 +746,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
 
     // DIAL-only receiver without AVTransport: leave the LAN relay ready to share/copy.
     state = state.copyWith(loading: false);
+    unawaited(_startCastRelayService(title: title, isPlaying: false));
     return true;
   }
 
@@ -695,18 +754,22 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     if (_dlnaClient.isConnected) {
       await _dlnaClient.play();
       if (mounted) state = state.copyWith(castPlayerState: 'PLAYING');
+      unawaited(_updateCastRelayService(isPlaying: true));
       return;
     }
     await _castClient.play();
+    unawaited(_updateCastRelayService(isPlaying: true));
   }
 
   Future<void> castPause() async {
     if (_dlnaClient.isConnected) {
       await _dlnaClient.pause();
       if (mounted) state = state.copyWith(castPlayerState: 'PAUSED');
+      unawaited(_updateCastRelayService(isPlaying: false));
       return;
     }
     await _castClient.pause();
+    unawaited(_updateCastRelayService(isPlaying: false));
   }
 
   Future<void> castStop() async {
@@ -716,11 +779,13 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       await _castClient.stop();
     }
     if (mounted) state = state.copyWith(castPlayerState: 'IDLE');
+    unawaited(_updateCastRelayService(isPlaying: false));
   }
 
   Future<void> castDisconnect() async {
     _dlnaClient.disconnect();
     await _castClient.disconnect();
+    unawaited(_stopCastRelayService());
     if (mounted) state = state.copyWith(casting: false, clearCastState: true, clearSelected: true);
   }
 
@@ -728,6 +793,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     _dlnaClient.disconnect();
     await _castClient.disconnect();
     await _proxy.stop();
+    unawaited(_stopCastRelayService());
     state = CastRelayState(receivers: state.receivers, scanning: state.scanning);
   }
 

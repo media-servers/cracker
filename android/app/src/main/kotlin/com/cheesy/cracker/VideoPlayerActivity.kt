@@ -19,6 +19,7 @@ import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -33,6 +34,7 @@ import com.cheesy.cracker.composables.controls.CustomVideoControls
 import com.cheesy.cracker.composables.overlays.screensavers.ScreenSaver
 import com.cheesy.cracker.objects.VideoPlayerObject
 import com.cheesy.cracker.player.ExoPlayer
+import com.cheesy.cracker.player.ExternalPlaybackService
 import com.cheesy.cracker.player.SecondaryDisplayHelper
 import com.cheesy.cracker.utility.ScaledContent
 import com.cheesy.cracker.utility.applyRefreshRate
@@ -97,6 +99,48 @@ class VideoPlayerActivity : ComponentActivity() {
                     "isPlaying=${VideoPlayerObject.implementation.player?.isPlaying}",
             )
         }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPrimary && secondaryDisplayHelper.presentation?.isShowing == true) {
+                ExternalPlaybackService.updateState(
+                    this@VideoPlayerActivity,
+                    ExternalPlaybackService.MODE_EXTERNAL_DISPLAY,
+                    currentMediaTitle(),
+                    isPlaying,
+                )
+            }
+        }
+    }
+
+    private fun currentMediaTitle(): String {
+        return VideoPlayerObject.implementation.playbackData.value?.currentItem?.title
+            ?.takeIf { it.isNotBlank() }
+            ?: "Cracker"
+    }
+
+    private fun shouldKeepAliveInBackground(): Boolean {
+        val player = VideoPlayerObject.implementation.player ?: return false
+        val display = if (::secondaryDisplayHelper.isInitialized) {
+            secondaryDisplayHelper.externalDisplay.value
+        } else {
+            null
+        }
+        val presentationShowing = if (::secondaryDisplayHelper.isInitialized) {
+            secondaryDisplayHelper.presentation?.isShowing == true
+        } else {
+            false
+        }
+        return !isPrimary &&
+            display != null &&
+            display.isValid &&
+            presentationShowing &&
+            (player.isPlaying || player.playWhenReady)
+    }
+
+    fun stopExternalPlaybackFromService() {
+        Log.i(TAG, "Stopping external playback requested from notification")
+        returnToPrimaryDisplay()
+        finish()
     }
 
     fun applyMediaOrientationLock(videoSize: VideoSize?) {
@@ -195,6 +239,36 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         cancelBannerAutoHide()
+        if (shouldKeepAliveInBackground()) {
+            try {
+                val player = VideoPlayerObject.implementation.player
+                ExternalPlaybackService.startExternalDisplay(
+                    this,
+                    currentMediaTitle(),
+                    player?.isPlaying == true || player?.playWhenReady == true,
+                )
+                val presentation = secondaryDisplayHelper.presentation
+                if (presentation?.isShowing == true) {
+                    Log.i(
+                        TAG,
+                        "onStop: keeping external VideoPresentation alive in background " +
+                            "(displayId=${presentation.display.displayId})",
+                    )
+                    super.onStop()
+                    return
+                }
+                Log.w(
+                    TAG,
+                    "onStop: Android did not keep Presentation alive in background; falling back to default cleanup",
+                )
+            } catch (e: Exception) {
+                Log.w(
+                    TAG,
+                    "onStop: failed to persist external Presentation in background (overlay permission?): ${e.message}",
+                )
+            }
+            ExternalPlaybackService.stop(this)
+        }
         secondaryDisplayHelper.stop()
         returnToPrimaryDisplay()
         super.onStop()
@@ -307,6 +381,14 @@ class VideoPlayerActivity : ComponentActivity() {
         }
         showExternalBannerTemporarily()
 
+        if (player.isPlaying || player.playWhenReady) {
+            ExternalPlaybackService.startExternalDisplay(
+                this,
+                currentMediaTitle(),
+                player.isPlaying || player.playWhenReady,
+            )
+        }
+
         Log.i(
             TAG,
             "setVideoSurfaceHolder complete: isPrimary=$isPrimary surface.isValid=${surface.isValid} " +
@@ -324,6 +406,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun returnToPrimaryDisplay() {
         cancelBannerAutoHide()
         _showExternalBanner.value = false
+        ExternalPlaybackService.stop(this)
 
         val player = VideoPlayerObject.implementation.player
         if (secondaryDisplayHelper.presentation != null || externalHolder != null) {
@@ -339,6 +422,13 @@ class VideoPlayerActivity : ComponentActivity() {
         secondaryDisplayHelper.dismissPresentation()
         detachPresentationListener()
         _surfaceStatus.value = "Phone display"
+
+        // If the monitor was unplugged while the app was backgrounded, pause playback
+        // so audio doesn't unexpectedly continue on the phone speaker.
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && player != null) {
+            Log.i(TAG, "Monitor removed while backgrounded; pausing playback")
+            VideoPlayerObject.implementation.pause()
+        }
 
         phonePlayerView?.let { pv ->
             pv.visibility = View.VISIBLE
@@ -369,6 +459,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun finish() {
+        ExternalPlaybackService.stop(this)
         returnToPrimaryDisplay()
         // Restore the original display mode and let the HDMI handshake settle while the window
         // and video surface are still alive. Switching during teardown can leave pass-through
@@ -390,11 +481,22 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (shouldKeepAliveInBackground()) {
+            val player = VideoPlayerObject.implementation.player
+            Log.i(TAG, "onPause: keeping external playback active (isPlaying=${player?.isPlaying})")
+            ExternalPlaybackService.startExternalDisplay(
+                this,
+                currentMediaTitle(),
+                player?.isPlaying == true || player?.playWhenReady == true,
+            )
+            return
+        }
         VideoPlayerObject.implementation.pause()
     }
 
     override fun onDestroy() {
         cancelBannerAutoHide()
+        ExternalPlaybackService.stop(this)
         if (::secondaryDisplayHelper.isInitialized) {
             secondaryDisplayHelper.stop()
             returnToPrimaryDisplay()
