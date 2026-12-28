@@ -87,8 +87,8 @@ By default, Cracker is served at `http://localhost:8080` (override with `CRACKER
 
 ## CI/CD & Security
 
-- **Android Release Build** (`.github/workflows/build-android.yml`) — Builds & signs `android-arm64` APK with Java 21 (Temurin), verifies signature with `apksigner`, uploads artifact, and attaches `app-release.apk` to the latest GitHub Release.
-- **Multi-Platform Release Builds** — Separate workflows for Web Wasm (`build-web-wasm.yml`), iOS (`build-ios.yml`), Windows (`build-windows.yml`), macOS (`build-macos.yml`), Linux (`build-linux.yml`), and Docker GHCR (`build-docker-ghcr.yml`).
+- **Android Release Build** (`.github/workflows/build-android.yml`) — Builds & signs `android-arm64` APK with Java 21 (Temurin), verifies signature with `apksigner`, uploads artifact, and attaches `app-release.apk` to the GitHub Release.
+- **Multi-Platform Release Builds** — Run on every push/merge to `main` and `v*` tags: Web (Wasm) + Docker GHCR (`build-docker-ghcr.yml`), iOS (`build-ios.yml`), Windows (`build-windows.yml`), macOS (`build-macos.yml`), and Linux (`build-linux.yml` — `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and universal `.AppImage`).
 - **Daily Security Audit** (`.github/workflows/daily-security-audit.yml`) — Runs daily at `02:00 UTC` (`flutter pub outdated`, `dart pub audit` / `osv-scanner`), applies safe upgrades (`flutter pub upgrade --tighten`), verifies `flutter analyze --no-fatal-infos` and `flutter test`, commits updates, and triggers a fresh build.
 
 ## License
