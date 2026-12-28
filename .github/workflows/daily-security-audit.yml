@@ -91,6 +91,6 @@ jobs:
     name: Trigger Android Release Build
     needs: audit-and-upgrade
     if: needs.audit-and-upgrade.outputs.updated == 'true'
-    uses: ./.github/workflows/android-build.yml
+    uses: ./.github/workflows/build-android.yml
     permissions:
       contents: write
