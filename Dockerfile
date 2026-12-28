@@ -1,18 +1,22 @@
-FROM nginx:alpine
+# Stage 1: Build Flutter Web (Wasm + dart2js fallback)
+FROM ghcr.io/cirruslabs/flutter:stable AS builder
+
+WORKDIR /app
+
+# Cache dependencies first
+COPY pubspec.yaml pubspec.lock ./
+RUN flutter pub get
+
+# Copy remaining source files and compile Web Wasm release bundle
+COPY . .
+RUN flutter build web --release --wasm
+
+# Stage 2: Serve static bundle with Nginx
+FROM nginx:alpine AS runner
+
+COPY --from=builder /app/build/web /usr/share/nginx/html
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 80
 
-ENV BASE_URL=""
-ENV SEERR_BASE_URL=""
-ENV SEERR_HEADER="null"
-ENV FLADDER_WEBPATH="/"
-
-COPY build/web /usr/share/nginx/html
-COPY docker-entrypoint.sh /docker-entrypoint.sh
-
-RUN mkdir -p /usr/share/nginx/html/assets/config && \
-    chown -R nginx:nginx /usr/share/nginx/html && \
-    chmod +x /docker-entrypoint.sh && \
-    chown -R nginx:nginx /etc/nginx/conf.d
-
-CMD ["/docker-entrypoint.sh"]
+CMD ["nginx", "-g", "daemon off;"]

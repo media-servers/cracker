@@ -1,11 +1,15 @@
 services:
-  fladder:
-    #Use "fladder-rootless" for rootless docker setups, otherwise use "fladder"
-    image: ghcr.io/donutware/fladder:latest
+  cracker:
+    image: ghcr.io/media-servers/cracker:latest
+    # Uncomment to build locally instead of pulling from GHCR:
+    # build: .
+    container_name: cracker
     ports:
-      - 80:80
-    environment:
-      - BASE_URL=https://server-url #OPTIONAL: Locks the Fladder front-end to a certain jellyfin server
-      - SEERR_BASE_URL=https://seerr-url #OPTIONAL: Presets Seerr base URL
-      - SEERR_HEADER={"key":"value"} #OPTIONAL: JSON object string of Seerr headers
-      - FLADDER_WEBPATH=/ #OPTIONAL: Configures a subpath to run Fladder at
+      - "${CRACKER_PORT:-8080}:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
