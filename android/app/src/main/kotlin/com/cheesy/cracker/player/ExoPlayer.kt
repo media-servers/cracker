@@ -8,6 +8,10 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -327,36 +333,66 @@ internal fun ExoPlayer(
             )
 
             if (isPresentingExternally) {
-                Column(
+                val showBanner by (videoActivity?.showExternalBanner?.collectAsState()
+                    ?: remember { androidx.compose.runtime.mutableStateOf(true) })
+                val statusText by (videoActivity?.surfaceStatus?.collectAsState()
+                    ?: remember { androidx.compose.runtime.mutableStateOf("Waiting for surface") })
+
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
+                        .pointerInput(isPresentingExternally) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                        videoActivity?.showExternalBannerTemporarily()
+                                    }
+                                }
+                            }
+                        }
                         .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = "Playing on External Display",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White,
-                    )
-                    externalDisplay?.let { display ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "${display.name.ifBlank { "External Monitor" }} (ID #${display.displayId})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.8f),
-                        )
+                    AnimatedVisibility(
+                        visible = showBanner,
+                        enter = fadeIn(animationSpec = tween(200)),
+                        exit = fadeOut(animationSpec = tween(400)),
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "Playing on External Display",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                            )
+                            externalDisplay?.let { display ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "${display.name.ifBlank { "External Monitor" }} (ID #${display.displayId})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.6f),
+                            )
+                        }
                     }
-                    val statusText by (videoActivity?.surfaceStatus?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf("Waiting for surface") })
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.6f),
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { videoActivity?.setExternalDisplayMode(false) }) {
+
+                    Button(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .displayCutoutPadding()
+                            .padding(top = 8.dp),
+                        onClick = { videoActivity?.setExternalDisplayMode(false) },
+                    ) {
                         Text("Switch back to phone")
                     }
                 }
@@ -378,24 +414,21 @@ internal fun ExoPlayer(
             }
     }
 
-    AllowedOrientations(
-        acceptedOrientations
-    ) {
-        when (isTVPlayback) {
-            true -> GuideOverlay(
-                modifier = Modifier.fillMaxSize(),
-                overlay = {
-                    createPlayer(showControls = it)
-                }
-            )
+    // Orientation is strictly locked by media resolution in VideoPlayerActivity.
+    when (isTVPlayback) {
+        true -> GuideOverlay(
+            modifier = Modifier.fillMaxSize(),
+            overlay = {
+                createPlayer(showControls = it)
+            }
+        )
 
-            false -> NextUpOverlay(
-                modifier = Modifier
-                    .fillMaxSize(),
-                overlay = {
-                    createPlayer(showControls = it)
-                },
-            )
-        }
+        false -> NextUpOverlay(
+            modifier = Modifier
+                .fillMaxSize(),
+            overlay = {
+                createPlayer(showControls = it)
+            },
+        )
     }
 }

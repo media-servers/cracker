@@ -1,9 +1,12 @@
 package com.cheesy.cracker
 
+import android.content.pm.ActivityInfo
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.SurfaceHolder
@@ -43,6 +46,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var originalModeId: Int? = null
     private var finishingWithModeReset = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager by lazy {
         getSystemService(DISPLAY_SERVICE) as DisplayManager
     }
@@ -54,6 +58,13 @@ class VideoPlayerActivity : ComponentActivity() {
 
     private val _surfaceStatus = MutableStateFlow("Waiting for surface")
     val surfaceStatus: StateFlow<String> = _surfaceStatus.asStateFlow()
+
+    private val _showExternalBanner = MutableStateFlow(false)
+    val showExternalBanner: StateFlow<Boolean> = _showExternalBanner.asStateFlow()
+
+    private val bannerHideRunnable = Runnable {
+        _showExternalBanner.value = false
+    }
 
     val isPrimary: Boolean
         get() = if (::secondaryDisplayHelper.isInitialized) secondaryDisplayHelper.isPrimary else true
@@ -70,6 +81,7 @@ class VideoPlayerActivity : ComponentActivity() {
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            applyMediaOrientationLock(videoSize)
             val ratio = if (videoSize.height > 0) {
                 (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
             } else {
@@ -85,6 +97,35 @@ class VideoPlayerActivity : ComponentActivity() {
                     "isPlaying=${VideoPlayerObject.implementation.player?.isPlaying}",
             )
         }
+    }
+
+    fun applyMediaOrientationLock(videoSize: VideoSize?) {
+        if (videoSize == null || videoSize.width == 0 || videoSize.height == 0) return
+        val effectiveWidth = videoSize.width * videoSize.pixelWidthHeightRatio
+        val effectiveHeight = videoSize.height.toFloat()
+        val targetOrientation = if (effectiveWidth >= effectiveHeight) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (requestedOrientation != targetOrientation) {
+            requestedOrientation = targetOrientation
+            Log.i(
+                TAG,
+                "Locked orientation to ${if (targetOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) "LANDSCAPE" else "PORTRAIT"} " +
+                    "(effective=${effectiveWidth}x$effectiveHeight, isPrimary=$isPrimary)",
+            )
+        }
+    }
+
+    fun showExternalBannerTemporarily() {
+        mainHandler.removeCallbacks(bannerHideRunnable)
+        _showExternalBanner.value = true
+        mainHandler.postDelayed(bannerHideRunnable, EXTERNAL_BANNER_TIMEOUT_MS)
+    }
+
+    private fun cancelBannerAutoHide() {
+        mainHandler.removeCallbacks(bannerHideRunnable)
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -153,6 +194,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        cancelBannerAutoHide()
         secondaryDisplayHelper.stop()
         returnToPrimaryDisplay()
         super.onStop()
@@ -184,6 +226,7 @@ class VideoPlayerActivity : ComponentActivity() {
     fun syncPlayerSurface() {
         val player = VideoPlayerObject.implementation.player ?: return
         attachPresentationListener(player)
+        applyMediaOrientationLock(player.videoSize)
 
         val holder = externalHolder
         if (!isPrimary && holder != null && holder.surface?.isValid == true) {
@@ -191,6 +234,7 @@ class VideoPlayerActivity : ComponentActivity() {
         } else if (!isPrimary) {
             // Ensure phone surface stays detached while waiting for surfaceCreated().
             phonePlayerView?.player = null
+            showExternalBannerTemporarily()
             val d = secondaryDisplayHelper.externalDisplay.value
             if (d != null && secondaryDisplayHelper.presentation?.isShowing != true) {
                 secondaryDisplayHelper.showPresentation(d)
@@ -210,6 +254,8 @@ class VideoPlayerActivity : ComponentActivity() {
         player?.clearVideoSurface()
         externalHolder = null
         _surfaceStatus.value = "Waiting for surface"
+        applyMediaOrientationLock(player?.videoSize)
+        showExternalBannerTemporarily()
 
         // Step 2 & 3: Show VideoPresentation (sets Remote Control state & waits for surfaceCreated).
         val shown = secondaryDisplayHelper.showPresentation(display)
@@ -240,6 +286,7 @@ class VideoPlayerActivity : ComponentActivity() {
         val wasPlayWhenReady = player.playWhenReady
         val currentPos = player.currentPosition
         val vs = player.videoSize
+        applyMediaOrientationLock(vs)
         if (vs.height > 0) {
             secondaryDisplayHelper.presentation?.setVideoAspectRatio(
                 (vs.width * vs.pixelWidthHeightRatio) / vs.height.toFloat()
@@ -258,6 +305,7 @@ class VideoPlayerActivity : ComponentActivity() {
         } else {
             "Attached (loading video...)"
         }
+        showExternalBannerTemporarily()
 
         Log.i(
             TAG,
@@ -274,6 +322,9 @@ class VideoPlayerActivity : ComponentActivity() {
      * 3. Re-attach phonePlayerView.player = exoPlayer and force View.VISIBLE.
      */
     private fun returnToPrimaryDisplay() {
+        cancelBannerAutoHide()
+        _showExternalBanner.value = false
+
         val player = VideoPlayerObject.implementation.player
         if (secondaryDisplayHelper.presentation != null || externalHolder != null) {
             Log.i(
@@ -343,11 +394,13 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelBannerAutoHide()
         if (::secondaryDisplayHelper.isInitialized) {
             secondaryDisplayHelper.stop()
             returnToPrimaryDisplay()
         }
         phonePlayerView = null
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         super.onDestroy()
         // Fallback for destruction without finish(); normally the mode is already restored.
         if (originalModeId != null) {
@@ -358,6 +411,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
     companion object {
         const val TAG = "CrackerExternalDisplay"
+        const val EXTERNAL_BANNER_TIMEOUT_MS = 4000L
     }
 }
 
