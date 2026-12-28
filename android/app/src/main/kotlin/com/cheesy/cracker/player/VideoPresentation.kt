@@ -4,32 +4,68 @@ import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import android.view.Display
+import android.view.Gravity
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
-import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 
 /**
- * Fullscreen black secondary-display surface with no OSD/controller chrome.
- * Subtitles/captions stay enabled on the external monitor while controls stay
- * interactive on the phone screen.
+ * VLC-style secondary display presentation containing only a dedicated
+ * [SurfaceView] (wrapped in [AspectRatioFrameLayout] for correct letterboxing)
+ * and a layered [SubtitleView] — zero controls, zero chrome.
+ *
+ * ExoPlayer is NEVER attached inside [onCreate] or synchronously after [show];
+ * callers must wait for [onSurfaceReady] fired from [SurfaceHolder.Callback.surfaceCreated].
  */
 @OptIn(UnstableApi::class)
 class VideoPresentation(
     outerContext: Context,
     display: Display,
+    private val onSurfaceReady: (Surface) -> Unit,
+    private val onSurfaceChangedCallback: (width: Int, height: Int) -> Unit = { _, _ -> },
+    private val onSurfaceDestroyedCallback: () -> Unit,
 ) : Presentation(outerContext, display) {
 
-    var playerView: PlayerView? = null
-        private set
+    private var surfaceView: SurfaceView? = null
+    private var aspectRatioLayout: AspectRatioFrameLayout? = null
+    private var subtitleView: SubtitleView? = null
 
-    private var pendingPlayer: ExoPlayer? = null
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            val surface = holder.surface
+            Log.i(
+                TAG,
+                "surfaceCreated on display ${display.displayId} (${display.name}): surface.isValid=${surface?.isValid}",
+            )
+            if (surface != null && surface.isValid) {
+                onSurfaceReady(surface)
+            }
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            Log.d(
+                TAG,
+                "surfaceChanged on display ${display.displayId}: ${width}x$height format=$format valid=${holder.surface?.isValid}",
+            )
+            onSurfaceChangedCallback(width, height)
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            Log.i(TAG, "surfaceDestroyed on display ${display.displayId} (${display.name})")
+            onSurfaceDestroyedCallback()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,46 +87,74 @@ class VideoPresentation(
             )
         }
 
-        val view = PlayerView(context).apply {
-            useController = false
+        val ratioFrame = AspectRatioFrameLayout(context).apply {
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
+            )
+        }
+
+        val sv = SurfaceView(context).apply {
             keepScreenOn = true
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            holder.addCallback(surfaceCallback)
+        }
+
+        val subs = SubtitleView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            subtitleView?.apply {
-                setStyle(
-                    CaptionStyleCompat(
-                        Color.WHITE,
-                        Color.TRANSPARENT,
-                        Color.TRANSPARENT,
-                        CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                        Color.BLACK,
-                        null,
-                    )
+            setStyle(
+                CaptionStyleCompat(
+                    Color.WHITE,
+                    Color.TRANSPARENT,
+                    Color.TRANSPARENT,
+                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                    Color.BLACK,
+                    null,
                 )
-            }
-            player = pendingPlayer
+            )
+            setUserDefaultTextSize()
+            setUserDefaultStyle()
         }
 
-        root.addView(view)
+        ratioFrame.addView(sv)
+        root.addView(ratioFrame)
+        root.addView(subs)
         setContentView(root)
-        playerView = view
+
+        aspectRatioLayout = ratioFrame
+        surfaceView = sv
+        subtitleView = subs
     }
 
-    fun attachPlayer(player: ExoPlayer?) {
-        pendingPlayer = player
-        playerView?.player = player
+    fun setVideoAspectRatio(widthHeightRatio: Float) {
+        if (widthHeightRatio > 0f) {
+            aspectRatioLayout?.setAspectRatio(widthHeightRatio)
+        }
     }
 
-    fun detachPlayer() {
-        pendingPlayer = null
-        playerView?.player = null
+    fun setCues(cueGroup: CueGroup) {
+        subtitleView?.setCues(cueGroup.cues)
+    }
+
+    fun clearCues() {
+        subtitleView?.setCues(emptyList())
     }
 
     override fun onStop() {
-        detachPlayer()
+        surfaceView?.holder?.removeCallback(surfaceCallback)
+        clearCues()
         super.onStop()
+    }
+
+    companion object {
+        const val TAG = "CrackerExternalDisplay"
     }
 }
