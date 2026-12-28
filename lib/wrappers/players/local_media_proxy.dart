@@ -216,199 +216,236 @@ class LocalMediaProxy {
   }
 
   Future<void> _handle(HttpRequest request) async {
-    final segments = request.uri.pathSegments;
+    final segments = request.uri.pathSegments.where((s) => s.isNotEmpty).toList();
     final response = request.response;
-    final rawRemote = request.connectionInfo?.remoteAddress.address ?? '';
-    final remoteIp = normalizeIp(rawRemote);
-    _log.info('Incoming ${request.method} ${request.uri.path} from $rawRemote (normalized=$remoteIp)');
+    var upgradedToWs = false;
 
-    if (remoteIp.isNotEmpty && !isAllowedLanClient(remoteIp)) {
-      _log.warning('Rejected ${request.method} ${request.uri.path} from $rawRemote: non-LAN / Tailscale IP ($remoteIp)');
-      response.statusCode = HttpStatus.forbidden;
-      await response.close();
-      return;
-    }
+    try {
+      final rawRemote = request.connectionInfo?.remoteAddress.address ?? '';
+      final remoteIp = normalizeIp(rawRemote);
+      _log.info('Incoming ${request.method} ${request.uri.path} from $rawRemote (normalized=$remoteIp)');
 
-    // Zero-install LAN Browser / Laptop receiver: GET /r/<code>
-    if (request.method == 'GET' &&
-        segments.length == 2 &&
-        segments[0] == 'r' &&
-        _browserCode.isNotEmpty &&
-        segments[1] == _browserCode) {
-      final hasSub = subtitleUpstreamUrl != null || subtitleText != null;
-      final mediaPath = '/$_secret/media${_extensionForType(contentType)}?t=$_token';
-      final subPath = hasSub ? '/$_secret/sub.vtt?t=$_token' : '';
-      final html = _buildBrowserReceiverHtml(
-        title: _browserTitle,
-        code: _browserCode,
-        mediaPath: mediaPath,
-        subPath: subPath,
-      );
-      response.statusCode = HttpStatus.ok;
-      response.headers.contentType = ContentType.html;
-      response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      response.write(html);
-      await response.close();
-      return;
-    }
-
-    // Remote control WebSocket: GET /ws?code=<code>
-    if (segments.length == 1 && segments[0] == 'ws') {
-      final code = request.uri.queryParameters['code'] ?? '';
-      if (_browserCode.isEmpty || code != _browserCode) {
+      if (remoteIp.isNotEmpty && !isAllowedLanClient(remoteIp)) {
+        _log.warning('Rejected ${request.method} ${request.uri.path} from $rawRemote: non-LAN / Tailscale IP ($remoteIp)');
+        final msg = utf8.encode(
+          '<!DOCTYPE html><html><body><h3>403 Forbidden</h3>'
+          '<p>Local LAN access only ($remoteIp rejected).</p></body></html>',
+        );
         response.statusCode = HttpStatus.forbidden;
+        response.headers.contentType = ContentType('text', 'html', charset: 'utf-8');
+        response.contentLength = msg.length;
+        response.add(msg);
         await response.close();
         return;
       }
-      if (!WebSocketTransformer.isUpgradeRequest(request)) {
-        response.statusCode = HttpStatus.badRequest;
-        await response.close();
-        return;
-      }
-      final ws = await WebSocketTransformer.upgrade(request);
-      _browserSockets.add(ws);
-      _log.info('Browser receiver connected (${request.connectionInfo?.remoteAddress.address})');
-      onBrowserConnectedChanged?.call(true);
-      ws.listen(
-        (raw) {
-          if (raw is! String) return;
-          try {
-            final decoded = jsonDecode(raw);
-            if (decoded is Map<String, dynamic>) {
-              onBrowserState?.call(decoded);
-            }
-          } catch (_) {}
-        },
-        onDone: () {
-          _browserSockets.remove(ws);
-          onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
-        },
-        onError: (_) {
-          _browserSockets.remove(ws);
-          onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
-        },
-      );
-      return;
-    }
 
-    // Only URLs this proxy handed out, and only reads: the request is
-    // replayed upstream with the user's credentials.
-    if (_secret.isEmpty || segments.isEmpty || segments.first != _secret) {
-      response.statusCode = HttpStatus.notFound;
-      await response.close();
-      return;
-    }
-    // A Chromecast is a browser: it fetches a video with subtitles beside it
-    // only from an address that says it may. The address is the secret.
-    response.headers.set('Access-Control-Allow-Origin', '*');
-    if (request.method == 'OPTIONS') {
-      response.headers.set('Access-Control-Allow-Methods', 'GET, HEAD');
-      response.headers.set('Access-Control-Allow-Headers', '*, Range');
-      response.statusCode = HttpStatus.noContent;
-      await response.close();
-      return;
-    }
-    if (request.method != 'GET' && request.method != 'HEAD') {
-      response.statusCode = HttpStatus.methodNotAllowed;
-      await response.close();
-      return;
-    }
-    final isSubtitle = segments.length == 2 && (segments[1] == 'sub.srt' || segments[1] == 'sub.vtt');
-    final asVtt = isSubtitle && segments[1] == 'sub.vtt';
-    final own = isSubtitle ? subtitleText : null;
-    final isArt = segments.length == 2 && segments[1] == 'art.jpg';
-    final upstream = isSubtitle ? (own != null ? '' : subtitleUpstreamUrl) : (isArt ? artUpstreamUrl : _upstreamUrl);
-    if (upstream == null) {
-      response.statusCode = HttpStatus.notFound;
-      await response.close();
-      return;
-    }
-
-    // Subtitles are served whole and sanitized: Jellyfin's ASS→SRT conversion
-    // keeps the styling markup (<font face=...>, {\an8} override blocks), and
-    // TV subtitle renderers print it literally around the actual lines.
-    if (isSubtitle) {
-      try {
-        final String raw;
-        if (own != null) {
-          raw = own;
-        } else {
-          final upstreamReq = await _httpClient.getUrl(Uri.parse(upstream));
-          final upstreamResp = await upstreamReq.close();
-          raw = await upstreamResp.transform(const Utf8Decoder(allowMalformed: true)).join();
-        }
-        final srt = _sanitizeSubtitleMarkup(raw);
-        final data = utf8.encode(asVtt ? srtToVtt(srt) : srt);
+      // Zero-install LAN Browser / Laptop receiver: GET /r/<code> (trailing slash stripped)
+      if ((request.method == 'GET' || request.method == 'HEAD') &&
+          segments.length == 2 &&
+          segments[0] == 'r' &&
+          _browserCode.isNotEmpty &&
+          segments[1] == _browserCode) {
+        final hasSub = subtitleUpstreamUrl != null || subtitleText != null;
+        final mediaPath = '/$_secret/media${_extensionForType(contentType)}?t=$_token';
+        final subPath = hasSub ? '/$_secret/sub.vtt?t=$_token' : '';
+        final html = _buildBrowserReceiverHtml(
+          title: _browserTitle,
+          code: _browserCode,
+          mediaPath: mediaPath,
+          subPath: subPath,
+        );
+        final bytes = utf8.encode(html);
         response.statusCode = HttpStatus.ok;
-        response.headers.set(HttpHeaders.contentTypeHeader, asVtt ? 'text/vtt; charset=utf-8' : 'text/srt');
-        response.headers.contentLength = data.length;
-        response.headers.set('transferMode.dlna.org', 'Streaming');
-        response.add(data);
+        response.headers.contentType = ContentType('text', 'html', charset: 'utf-8');
+        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        response.contentLength = bytes.length;
+        if (request.method != 'HEAD') {
+          response.add(bytes);
+        }
         await response.close();
-        _log.info('Subtitle sidecar served to ${request.connectionInfo?.remoteAddress.address} (${data.length} bytes)');
+        return;
+      }
+
+      // Remote control WebSocket: GET /ws?code=<code> (trailing slash stripped)
+      if (segments.length == 1 && segments[0] == 'ws') {
+        final code = request.uri.queryParameters['code'] ?? '';
+        if (_browserCode.isEmpty || code != _browserCode) {
+          final msg = utf8.encode('Forbidden');
+          response.statusCode = HttpStatus.forbidden;
+          response.headers.contentType = ContentType.text;
+          response.contentLength = msg.length;
+          response.add(msg);
+          await response.close();
+          return;
+        }
+        if (!WebSocketTransformer.isUpgradeRequest(request)) {
+          response.statusCode = HttpStatus.badRequest;
+          await response.close();
+          return;
+        }
+        final ws = await WebSocketTransformer.upgrade(request);
+        upgradedToWs = true;
+        _browserSockets.add(ws);
+        _log.info('Browser receiver connected (${request.connectionInfo?.remoteAddress.address})');
+        onBrowserConnectedChanged?.call(true);
+        ws.listen(
+          (raw) {
+            if (raw is! String) return;
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map<String, dynamic>) {
+                onBrowserState?.call(decoded);
+              }
+            } catch (_) {}
+          },
+          onDone: () {
+            _browserSockets.remove(ws);
+            onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
+          },
+          onError: (_) {
+            _browserSockets.remove(ws);
+            onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
+          },
+        );
+        return;
+      }
+
+      // Only URLs this proxy handed out, and only reads: the request is
+      // replayed upstream with the user's credentials.
+      if (_secret.isEmpty || segments.isEmpty || segments.first != _secret) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      // A Chromecast is a browser: it fetches a video with subtitles beside it
+      // only from an address that says it may. The address is the secret.
+      response.headers.set('Access-Control-Allow-Origin', '*');
+      if (request.method == 'OPTIONS') {
+        response.headers.set('Access-Control-Allow-Methods', 'GET, HEAD');
+        response.headers.set('Access-Control-Allow-Headers', '*, Range');
+        response.statusCode = HttpStatus.noContent;
+        await response.close();
+        return;
+      }
+      if (request.method != 'GET' && request.method != 'HEAD') {
+        response.statusCode = HttpStatus.methodNotAllowed;
+        await response.close();
+        return;
+      }
+      final isSubtitle = segments.length == 2 && (segments[1] == 'sub.srt' || segments[1] == 'sub.vtt');
+      final asVtt = isSubtitle && segments[1] == 'sub.vtt';
+      final own = isSubtitle ? subtitleText : null;
+      final isArt = segments.length == 2 && segments[1] == 'art.jpg';
+      final upstream = isSubtitle ? (own != null ? '' : subtitleUpstreamUrl) : (isArt ? artUpstreamUrl : _upstreamUrl);
+      if (upstream == null) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+
+      // Subtitles are served whole and sanitized: Jellyfin's ASS→SRT conversion
+      // keeps the styling markup (<font face=...>, {\an8} override blocks), and
+      // TV subtitle renderers print it literally around the actual lines.
+      if (isSubtitle) {
+        try {
+          final String raw;
+          if (own != null) {
+            raw = own;
+          } else {
+            final upstreamReq = await _httpClient.getUrl(Uri.parse(upstream));
+            final upstreamResp = await upstreamReq.close();
+            raw = await upstreamResp.transform(const Utf8Decoder(allowMalformed: true)).join();
+          }
+          final srt = _sanitizeSubtitleMarkup(raw);
+          final data = utf8.encode(asVtt ? srtToVtt(srt) : srt);
+          response.statusCode = HttpStatus.ok;
+          response.headers.set(HttpHeaders.contentTypeHeader, asVtt ? 'text/vtt; charset=utf-8' : 'text/srt');
+          response.headers.contentLength = data.length;
+          response.headers.set('transferMode.dlna.org', 'Streaming');
+          response.add(data);
+          await response.close();
+          _log.info('Subtitle sidecar served to ${request.connectionInfo?.remoteAddress.address} (${data.length} bytes)');
+        } catch (error) {
+          _log.warning('Subtitle proxy request failed: $error');
+          try {
+            response.statusCode = HttpStatus.badGateway;
+            await response.close();
+          } catch (_) {}
+        }
+        return;
+      }
+
+      final range = request.headers.value(HttpHeaders.rangeHeader);
+      _log.fine('${request.method} from ${request.connectionInfo?.remoteAddress.address} range=${range ?? '-'}');
+
+      try {
+        final upstreamReq = await _httpClient.openUrl(request.method, Uri.parse(upstream));
+        if (range != null) upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
+        final upstreamResp = await upstreamReq.close();
+
+        response.statusCode = upstreamResp.statusCode;
+        for (final header in const [
+          HttpHeaders.contentTypeHeader,
+          HttpHeaders.contentLengthHeader,
+          HttpHeaders.contentRangeHeader,
+          HttpHeaders.acceptRangesHeader,
+        ]) {
+          final values = upstreamResp.headers[header];
+          if (values != null) response.headers.set(header, values.join(','));
+        }
+        if (isArt) {
+          await upstreamResp.pipe(response);
+          return;
+        }
+        // Renderers rely on Accept-Ranges to enable seeking.
+        if (upstreamResp.headers[HttpHeaders.acceptRangesHeader] == null) {
+          response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        }
+        // DLNA seek/streaming capability headers — without these many TVs treat
+        // the stream as non-seekable.
+        response.headers.set('contentFeatures.dlna.org', dlnaOrgContentFeatures);
+        response.headers.set('transferMode.dlna.org', 'Streaming');
+        // Samsung TVs look for subtitles in a response header of the media URL
+        // (they ask with `getCaptionInfo.sec: 1`) rather than in the DIDL, and
+        // Jellyfin never sends it. Answered for everyone: others ignore it.
+        if (subtitleUpstreamUrl != null || subtitleText != null) {
+          final requested = request.requestedUri;
+          final subtitle = Uri(scheme: 'http', host: requested.host, port: requested.port, path: '/$_secret/sub.srt');
+          response.headers.set('CaptionInfo.sec', subtitle.toString());
+        }
+
+        if (request.method == 'HEAD') {
+          await upstreamResp.drain();
+          await response.close();
+          return;
+        }
+
+        await upstreamResp.pipe(response);
       } catch (error) {
-        _log.warning('Subtitle proxy request failed: $error');
+        // The renderer disconnecting mid-stream is normal (seek/stop) — log quietly.
+        _log.fine('Proxy request ended: $error');
         try {
           response.statusCode = HttpStatus.badGateway;
           await response.close();
         } catch (_) {}
       }
-      return;
-    }
-
-    final range = request.headers.value(HttpHeaders.rangeHeader);
-    _log.fine('${request.method} from ${request.connectionInfo?.remoteAddress.address} range=${range ?? '-'}');
-
-    try {
-      final upstreamReq = await _httpClient.openUrl(request.method, Uri.parse(upstream));
-      if (range != null) upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
-      final upstreamResp = await upstreamReq.close();
-
-      response.statusCode = upstreamResp.statusCode;
-      for (final header in const [
-        HttpHeaders.contentTypeHeader,
-        HttpHeaders.contentLengthHeader,
-        HttpHeaders.contentRangeHeader,
-        HttpHeaders.acceptRangesHeader,
-      ]) {
-        final values = upstreamResp.headers[header];
-        if (values != null) response.headers.set(header, values.join(','));
+    } catch (error, stack) {
+      _log.warning('Unhandled proxy error for ${request.method} ${request.uri.path}: $error', error, stack);
+      if (!upgradedToWs) {
+        try {
+          final errBytes = utf8.encode('Internal proxy error: $error');
+          response.statusCode = HttpStatus.internalServerError;
+          response.headers.contentType = ContentType.text;
+          response.contentLength = errBytes.length;
+          response.add(errBytes);
+        } catch (_) {}
       }
-      if (isArt) {
-        await upstreamResp.pipe(response);
-        return;
+    } finally {
+      if (!upgradedToWs) {
+        try {
+          await response.close();
+        } catch (_) {}
       }
-      // Renderers rely on Accept-Ranges to enable seeking.
-      if (upstreamResp.headers[HttpHeaders.acceptRangesHeader] == null) {
-        response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-      }
-      // DLNA seek/streaming capability headers — without these many TVs treat
-      // the stream as non-seekable.
-      response.headers.set('contentFeatures.dlna.org', dlnaOrgContentFeatures);
-      response.headers.set('transferMode.dlna.org', 'Streaming');
-      // Samsung TVs look for subtitles in a response header of the media URL
-      // (they ask with `getCaptionInfo.sec: 1`) rather than in the DIDL, and
-      // Jellyfin never sends it. Answered for everyone: others ignore it.
-      if (subtitleUpstreamUrl != null || subtitleText != null) {
-        final requested = request.requestedUri;
-        final subtitle = Uri(scheme: 'http', host: requested.host, port: requested.port, path: '/$_secret/sub.srt');
-        response.headers.set('CaptionInfo.sec', subtitle.toString());
-      }
-
-      if (request.method == 'HEAD') {
-        await upstreamResp.drain();
-        await response.close();
-        return;
-      }
-
-      await upstreamResp.pipe(response);
-    } catch (error) {
-      // The renderer disconnecting mid-stream is normal (seek/stop) — log quietly.
-      _log.fine('Proxy request ended: $error');
-      try {
-        response.statusCode = HttpStatus.badGateway;
-        await response.close();
-      } catch (_) {}
     }
   }
 
