@@ -1,0 +1,179 @@
+name: Update Changelog & Release Notes
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to generate changelog for (optional, defaults to latest v* tag)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  update-changelog:
+    name: Update CHANGELOG.md & GitHub Release Notes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Determine release tag & previous tag
+        id: tags
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+' | head -n 1 || echo "")
+          fi
+
+          if [ -z "$TAG" ]; then
+            echo "::error::No v* release tag found."
+            exit 1
+          fi
+
+          PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+' | grep -A1 -Fx "$TAG" | tail -n 1 || echo "")
+          if [ "$PREV_TAG" = "$TAG" ]; then
+            PREV_TAG=""
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "Generating changelog for ${TAG} (previous: ${PREV_TAG:-none})"
+
+      - name: Generate Keep-a-Changelog section
+        id: gen
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+          PREV_TAG: ${{ steps.tags.outputs.prev_tag }}
+          RELEASE_DATE: ${{ steps.tags.outputs.date }}
+        run: |
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${TAG}"
+          else
+            RANGE="${TAG}"
+          fi
+
+          COMMITS=$(git log --no-merges --pretty=format:"%s (%h)" "$RANGE" 2>/dev/null || git log -n 20 --no-merges --pretty=format:"%s (%h)")
+
+          ADDED=$(echo "$COMMITS" | grep -E '^feat(\([^)]*\))?:' | sed -E 's/^feat(\([^)]*\))?:[[:space:]]*/- /' || true)
+          FIXED=$(echo "$COMMITS" | grep -E '^fix(\([^)]*\))?:' | sed -E 's/^fix(\([^)]*\))?:[[:space:]]*/- /' || true)
+          REMOVED=$(echo "$COMMITS" | grep -E '^(remove|delete)(\([^)]*\))?:' | sed -E 's/^(remove|delete)(\([^)]*\))?:[[:space:]]*/- /' || true)
+          CHANGED=$(echo "$COMMITS" | grep -Ev '^(feat|fix|remove|delete)(\([^)]*\))?:' | sed -E 's/^[a-z]+(\([^)]*\))?:[[:space:]]*/- /' || true)
+
+          {
+            echo "## [${TAG}] - ${RELEASE_DATE}"
+            echo ""
+            if [ -n "$ADDED" ]; then
+              echo "### Added"
+              echo "$ADDED"
+              echo ""
+            fi
+            if [ -n "$CHANGED" ]; then
+              echo "### Changed"
+              echo "$CHANGED"
+              echo ""
+            fi
+            if [ -n "$FIXED" ]; then
+              echo "### Fixed"
+              echo "$FIXED"
+              echo ""
+            fi
+            if [ -n "$REMOVED" ]; then
+              echo "### Removed"
+              echo "$REMOVED"
+              echo ""
+            fi
+            if [ -z "$ADDED" ] && [ -z "$CHANGED" ] && [ -z "$FIXED" ] && [ -z "$REMOVED" ]; then
+              echo "### Changed"
+              echo "- Maintenance release."
+              echo ""
+            fi
+          } > /tmp/release_section.md
+
+          cat /tmp/release_section.md
+
+      - name: Prepend section to CHANGELOG.md & commit to main
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+        run: |
+          if [ -f CHANGELOG.md ] && grep -q "## \[${TAG}\]" CHANGELOG.md; then
+            echo "CHANGELOG.md already contains ${TAG}; skipping file edit."
+            exit 0
+          fi
+
+          if [ ! -f CHANGELOG.md ]; then
+            {
+              echo "# Changelog"
+              echo ""
+              echo "All notable changes to **Cracker** are documented in this file."
+              echo ""
+              echo "The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),"
+              echo "and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)."
+              echo ""
+              echo "## [Unreleased]"
+              echo ""
+              cat /tmp/release_section.md
+            } > CHANGELOG.md
+          else
+            awk -v section_file="/tmp/release_section.md" '
+              BEGIN { inserted = 0 }
+              /^## \[Unreleased\]/ && !inserted {
+                print
+                print ""
+                while ((getline line < section_file) > 0) print line
+                close(section_file)
+                inserted = 1
+                next
+              }
+              { print }
+              END {
+                if (!inserted) {
+                  print ""
+                  while ((getline line < section_file) > 0) print line
+                  close(section_file)
+                }
+              }
+            ' CHANGELOG.md > /tmp/CHANGELOG.md
+            mv /tmp/CHANGELOG.md CHANGELOG.md
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(changelog): update CHANGELOG.md for ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Attach changelog notes to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tags.outputs.tag }}
+        run: |
+          NOTES=$(cat /tmp/release_section.md)
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Cracker ${TAG}" --notes "$NOTES" || true
+            exit 0
+          fi
+
+          # Preserve any existing Docker Image (GHCR) section appended by build-docker-ghcr.yml
+          EXISTING=$(gh release view "$TAG" --json body -q '.body' 2>/dev/null || echo "")
+          if echo "$EXISTING" | grep -q "### 🐳 Docker Image (GHCR)"; then
+            DOCKER_PART=$(echo "$EXISTING" | sed -n '/### 🐳 Docker Image (GHCR)/,$p')
+            MERGED=$(printf "%s\n\n%s\n" "$NOTES" "$DOCKER_PART")
+            gh release edit "$TAG" --notes "$MERGED"
+          else
+            gh release edit "$TAG" --notes "$NOTES"
+          fi
