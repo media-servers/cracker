@@ -145,23 +145,22 @@ class LocalMediaProxy {
     contentType = 'video/mp4';
     // Three independent things: the upstream probe is a network round trip,
     // the other two are local, and none of them needs another first.
-    final results = await Future.wait<Object?>([
+    final probeAndIp = await Future.wait<Object?>([
       _probe(upstreamUrl),
-      _server != null ? Future.value(_server) : _bind(),
       _localIp(
         rendererHost: rendererHost,
         rendererPort: rendererPort,
         preferredLanIp: preferredLanIp,
       ),
     ]);
-    _server ??= results[1] as HttpServer?;
-    final server = _server;
-    if (server == null) return null;
-    final ip = results[2] as String?;
+    final ip = probeAndIp[1] as String?;
     if (ip == null) {
       _log.warning('No LAN address found — cannot build a proxy URL for the renderer');
       return null;
     }
+    _server ??= await _bind(lanIp: ip);
+    final server = _server;
+    if (server == null) return null;
     _token++;
     _secret = _newSecret();
     if (_browserCode.isEmpty) {
@@ -197,19 +196,38 @@ class LocalMediaProxy {
     }
   }
 
-  Future<HttpServer?> _bind() async {
+  Future<HttpServer?> _bind({String? lanIp}) async {
     try {
       HttpServer server;
       try {
-        server = await HttpServer.bind(InternetAddress.anyIPv4, 8989, shared: true);
-      } catch (e) {
-        _log.fine('Port 8989 busy ($e), falling back to ephemeral port');
-        server = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
+        if (lanIp != null && lanIp.isNotEmpty) {
+          server = await HttpServer.bind(InternetAddress(lanIp), 8989, shared: true);
+        } else {
+          server = await HttpServer.bind(InternetAddress.anyIPv6, 8989, shared: true, v6Only: false);
+        }
+      } catch (e1) {
+        _log.fine('Bind on ${lanIp ?? 'anyIPv6'}:8989 failed ($e1), trying dual-stack anyIPv6:8989');
+        try {
+          server = await HttpServer.bind(InternetAddress.anyIPv6, 8989, shared: true, v6Only: false);
+        } catch (e2) {
+          _log.fine('Dual-stack anyIPv6:8989 busy ($e2), falling back to ephemeral port 0');
+          if (lanIp != null && lanIp.isNotEmpty) {
+            try {
+              server = await HttpServer.bind(InternetAddress(lanIp), 0, shared: true);
+            } catch (_) {
+              server = await HttpServer.bind(InternetAddress.anyIPv6, 0, shared: true, v6Only: false);
+            }
+          } else {
+            server = await HttpServer.bind(InternetAddress.anyIPv6, 0, shared: true, v6Only: false);
+          }
+        }
       }
       unawaited(_serveLoop(server));
-      _log.info('Local media proxy listening on 0.0.0.0:${server.port}');
+      final boundAddr = server.address.address;
+      final boundPort = server.port;
+      _log.info('Local media proxy listening on $boundAddr:$boundPort');
       // ignore: avoid_print
-      print('[Cast.proxy] Listening on 0.0.0.0:${server.port}');
+      print('[Cast.proxy] Listening on $boundAddr:$boundPort');
       return server;
     } catch (error) {
       _log.severe('Failed to start local media proxy: $error');

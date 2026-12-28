@@ -53,8 +53,7 @@ void main() {
       final relayUrlStr = await proxy.start(mediaUrl, rendererHost: '127.0.0.1');
       expect(relayUrlStr, isNotNull);
       final relayUri = Uri.parse(relayUrlStr!);
-      // Rewrite host to loopback so the test container can always reach it regardless of NIC firewall.
-      final localRelayUri = relayUri.replace(host: '127.0.0.1');
+      final localRelayUri = relayUri;
 
       // 1. Wrong secret must return 404
       final badReq = await client.getUrl(localRelayUri.replace(path: '/wrongsecret/media.mp4'));
@@ -88,7 +87,7 @@ void main() {
       await proxy.stop();
       final restartedStr = await proxy.start(mediaUrl, rendererHost: '127.0.0.1');
       expect(restartedStr, isNotNull);
-      final restartedLocal = Uri.parse(restartedStr!).replace(host: '127.0.0.1');
+      final restartedLocal = Uri.parse(restartedStr!);
       final restartReq = await client.getUrl(restartedLocal);
       final restartResp = await restartReq.close();
       final restartBody = await restartResp.transform(utf8.decoder).join();
