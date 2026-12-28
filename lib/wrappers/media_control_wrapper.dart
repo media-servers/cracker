@@ -3,6 +3,7 @@ import 'dart:developer';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:audio_service/audio_service.dart';
@@ -55,6 +56,7 @@ class MediaControlsWrapper extends BaseAudioHandler implements VideoPlayerContro
   PlayerOptions? get backend => switch (_player) {
         LibMPV _ => PlayerOptions.libMPV,
         LibMDK _ => PlayerOptions.libMDK,
+        NativePlayer _ => PlayerOptions.nativePlayer,
         _ => null,
       };
 
@@ -174,8 +176,29 @@ class MediaControlsWrapper extends BaseAudioHandler implements VideoPlayerContro
     });
   }
 
+  static const MethodChannel _displayChannel = MethodChannel('com.cheesy.cracker/cast_discovery');
+
+  Future<bool> _hasAndroidExternalDisplay() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return await _displayChannel.invokeMethod<bool>('hasExternalDisplay') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> loadVideo(PlaybackModel model, Duration startPosition, bool play) async {
     try {
+      if (!kIsWeb && Platform.isAndroid) {
+        final hasExternal = await _hasAndroidExternalDisplay();
+        if (hasExternal && _player is! NativePlayer) {
+          _previousPlayer ??= _player;
+          await setup(NativePlayer());
+        } else if (!hasExternal && _previousPlayer != null && _player is NativePlayer) {
+          await _restorePreviousPlayer();
+        }
+      }
+
       if (_player is LibMPV) {
         (_player as LibMPV).setMusicPlaybackMode(false);
       }

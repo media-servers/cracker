@@ -22,7 +22,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.cheesy.cracker.composables.controls.CustomVideoControls
 import com.cheesy.cracker.composables.overlays.screensavers.ScreenSaver
@@ -50,6 +52,9 @@ class VideoPlayerActivity : ComponentActivity() {
     private var externalHolder: SurfaceHolder? = null
     private var attachedListenerPlayer: Player? = null
 
+    private val _surfaceStatus = MutableStateFlow("Waiting for surface")
+    val surfaceStatus: StateFlow<String> = _surfaceStatus.asStateFlow()
+
     val isPrimary: Boolean
         get() = if (::secondaryDisplayHelper.isInitialized) secondaryDisplayHelper.isPrimary else true
 
@@ -71,6 +76,9 @@ class VideoPlayerActivity : ComponentActivity() {
                 0f
             }
             secondaryDisplayHelper.presentation?.setVideoAspectRatio(ratio)
+            if (externalHolder?.surface?.isValid == true && videoSize.width > 0 && videoSize.height > 0) {
+                _surfaceStatus.value = "Attached: ${videoSize.width}x${videoSize.height}"
+            }
             Log.d(
                 TAG,
                 "onVideoSizeChanged: ${videoSize.width}x${videoSize.height} ratio=$ratio " +
@@ -109,6 +117,7 @@ class VideoPlayerActivity : ComponentActivity() {
             },
             onSurfaceDestroyed = {
                 externalHolder = null
+                _surfaceStatus.value = "Surface destroyed"
                 val player = VideoPlayerObject.implementation.player
                 Log.i(TAG, "onSurfaceDestroyed: clearing video surface (isPlaying=${player?.isPlaying})")
                 player?.clearVideoSurface()
@@ -200,10 +209,12 @@ class VideoPlayerActivity : ComponentActivity() {
         phonePlayerView?.player = null
         player?.clearVideoSurface()
         externalHolder = null
+        _surfaceStatus.value = "Waiting for surface"
 
         // Step 2 & 3: Show VideoPresentation (sets Remote Control state & waits for surfaceCreated).
         val shown = secondaryDisplayHelper.showPresentation(display)
         if (!shown) {
+            _surfaceStatus.value = "Presentation failed"
             returnToPrimaryDisplay()
         }
     }
@@ -213,11 +224,13 @@ class VideoPlayerActivity : ComponentActivity() {
      */
     private fun bindPlayerToExternalHolder(holder: SurfaceHolder) {
         val player = VideoPlayerObject.implementation.player ?: run {
+            _surfaceStatus.value = "Waiting for player"
             Log.w(TAG, "bindPlayerToExternalHolder: player is null; waiting for syncPlayerSurface()")
             return
         }
         val surface = holder.surface
         if (surface == null || !surface.isValid) {
+            _surfaceStatus.value = "Invalid surface"
             Log.w(TAG, "bindPlayerToExternalHolder: holder.surface is not valid")
             return
         }
@@ -238,6 +251,12 @@ class VideoPlayerActivity : ComponentActivity() {
         player.playWhenReady = wasPlayWhenReady
         if (currentPos > 0L) {
             player.seekTo(currentPos)
+        }
+
+        _surfaceStatus.value = if (vs.width > 0 && vs.height > 0) {
+            "Attached: ${vs.width}x${vs.height}"
+        } else {
+            "Attached (loading video...)"
         }
 
         Log.i(
@@ -268,6 +287,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
         secondaryDisplayHelper.dismissPresentation()
         detachPresentationListener()
+        _surfaceStatus.value = "Phone display"
 
         phonePlayerView?.let { pv ->
             pv.visibility = View.VISIBLE

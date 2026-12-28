@@ -100,6 +100,30 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     }
                 }
 
+                "hasExternalDisplay" -> {
+                    val hasExternal = try {
+                        val dm = getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+                        val dmDisplay = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+                            .firstOrNull { it.displayId != android.view.Display.DEFAULT_DISPLAY && it.isValid }
+                        if (dmDisplay != null) {
+                            Log.i("CrackerExternalDisplay", "hasExternalDisplay=true via DisplayManager (id=${dmDisplay.displayId}, name='${dmDisplay.name}')")
+                            true
+                        } else {
+                            val mr = getSystemService(Context.MEDIA_ROUTER_SERVICE) as? android.media.MediaRouter
+                            val mrDisplay = mr?.getSelectedRoute(android.media.MediaRouter.ROUTE_TYPE_LIVE_VIDEO)?.presentationDisplay
+                            val found = mrDisplay != null && mrDisplay.displayId != android.view.Display.DEFAULT_DISPLAY && mrDisplay.isValid
+                            if (found) {
+                                Log.i("CrackerExternalDisplay", "hasExternalDisplay=true via MediaRouter (id=${mrDisplay.displayId}, name='${mrDisplay.name}')")
+                            }
+                            found
+                        }
+                    } catch (e: Exception) {
+                        Log.w("CrackerExternalDisplay", "hasExternalDisplay check failed: ${e.message}")
+                        false
+                    }
+                    result.success(hasExternal)
+                }
+
                 else -> result.notImplemented()
             }
         }

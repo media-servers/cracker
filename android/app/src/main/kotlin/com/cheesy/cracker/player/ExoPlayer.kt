@@ -340,17 +340,24 @@ internal fun ExoPlayer(
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White,
                     )
-                    externalDisplay?.name?.takeIf { it.isNotBlank() }?.let { displayName ->
+                    externalDisplay?.let { display ->
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = displayName,
+                            text = "${display.name.ifBlank { "External Monitor" }} (ID #${display.displayId})",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = Color.White.copy(alpha = 0.8f),
                         )
                     }
+                    val statusText by (videoActivity?.surfaceStatus?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf("Waiting for surface") })
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(onClick = { videoActivity?.setExternalDisplayMode(false) }) {
-                        Text("Move to Phone")
+                        Text("Switch back to phone")
                     }
                 }
             } else if (externalDisplay != null) {

@@ -247,7 +247,15 @@ class SecondaryDisplayHelper(
     }
 
     private fun findSecondaryDisplay(): Display? {
-        // 1. Prefer MediaRouter's live video presentation display (matches VLC DisplayManager).
+        // 1. Primary: DisplayManager presentation displays (wired USB-C / HDMI / wireless).
+        val presentationDisplays =
+            displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+        val dmDisplay = presentationDisplays.firstOrNull {
+            it.displayId != Display.DEFAULT_DISPLAY && it.isValid
+        }
+        if (dmDisplay != null) return dmDisplay
+
+        // 2. Fallback: MediaRouter live video presentation display (matches VLC DisplayManager).
         val routerDisplay = runCatching {
             mediaRouter?.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_VIDEO)?.presentationDisplay
         }.getOrNull()
@@ -258,12 +266,7 @@ class SecondaryDisplayHelper(
             return routerDisplay
         }
 
-        // 2. Fallback to DisplayManager presentation displays (USB-C / HDMI / wireless).
-        val presentationDisplays =
-            displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        return presentationDisplays.firstOrNull {
-            it.displayId != Display.DEFAULT_DISPLAY && it.isValid
-        }
+        return null
     }
 
     companion object {
