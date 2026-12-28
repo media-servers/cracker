@@ -9,8 +9,18 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -19,10 +29,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.cheesy.cracker.VideoPlayerActivity
 import androidx.core.content.getSystemService
 import androidx.core.os.postDelayed
 import androidx.media3.common.AudioAttributes
@@ -224,9 +237,15 @@ internal fun ExoPlayer(
         }
     }
 
+    val videoActivity = LocalActivity.current as? VideoPlayerActivity
+    val externalDisplay by (videoActivity?.externalDisplay?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(null) })
+    val isPresentingExternally by (videoActivity?.isPresentingExternally?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(false) })
+
     DisposableEffect(Unit) {
         VideoPlayerObject.implementation.init(exoPlayer)
+        videoActivity?.syncPlayerSurface()
         onDispose {
+            videoActivity?.registerPhonePlayerView(null)
             videoHost.videoPlayerControls?.onStop(callback = {})
             VideoPlayerObject.implementation.playbackData.value = null
             VideoPlayerObject.tvGuide.value = null
@@ -244,64 +263,107 @@ internal fun ExoPlayer(
 
     @Composable
     fun createPlayer(showControls: Boolean) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(color = Color.Black)
-                .conditional(!fillScreen) {
-                    displayCutoutPadding()
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(color = Color.Black)
+                    .conditional(!fillScreen) {
+                        displayCutoutPadding()
+                    },
+                factory = {
+                    PlayerView(it).apply {
+                        player = if (isPresentingExternally) null else exoPlayer
+                        useController = false
+                        resizeMode = videoFit
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        keepScreenOn = false
+                        subtitleView?.apply {
+                            setStyle(
+                                CaptionStyleCompat(
+                                    android.graphics.Color.WHITE,
+                                    android.graphics.Color.TRANSPARENT,
+                                    android.graphics.Color.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                    android.graphics.Color.BLACK,
+                                    null
+                                )
+                            )
+                        }
+                        videoActivity?.registerPhonePlayerView(this)
+                    }
                 },
-            factory = {
-                PlayerView(it).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = videoFit
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
+                update = { view ->
+                    videoActivity?.registerPhonePlayerView(view)
+                    nativeSubtitleSettings?.let { subtitleSettings ->
+                        view.subtitleView?.apply {
+                            setApplyEmbeddedFontSizes(false)
+
+                            val frac =
+                                (subtitleSettings.fontSize / 1080.0).toFloat().coerceIn(0.01f, 1f)
+                            setFractionalTextSize(frac)
+
+                            setBottomPaddingFraction(
+                                subtitleSettings.verticalOffset.toFloat().coerceIn(0f, 0.5f)
+                            )
+
+                            setStyle(
+                                CaptionStyleCompat(
+                                    subtitleSettings.color.toInt(),
+                                    subtitleSettings.backgroundColor.toInt(),
+                                    android.graphics.Color.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                    subtitleSettings.outlineColor.toInt(),
+                                    if (subtitleSettings.fontWeight >= 700) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                                )
+                            )
+                        }
+                    }
+                },
+            )
+
+            if (isPresentingExternally) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Playing on External Display",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
                     )
-                    keepScreenOn = false
-                    subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.TRANSPARENT,
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                android.graphics.Color.BLACK,
-                                null
-                            )
+                    externalDisplay?.name?.takeIf { it.isNotBlank() }?.let { displayName ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.72f),
                         )
                     }
-                }
-            },
-            update = { view ->
-                nativeSubtitleSettings?.let { subtitleSettings ->
-                    view.subtitleView?.apply {
-                        setApplyEmbeddedFontSizes(false)
-
-                        val frac =
-                            (subtitleSettings.fontSize / 1080.0).toFloat().coerceIn(0.01f, 1f)
-                        setFractionalTextSize(frac)
-
-                        setBottomPaddingFraction(
-                            subtitleSettings.verticalOffset.toFloat().coerceIn(0f, 0.5f)
-                        )
-
-                        setStyle(
-                            CaptionStyleCompat(
-                                subtitleSettings.color.toInt(),
-                                subtitleSettings.backgroundColor.toInt(),
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                subtitleSettings.outlineColor.toInt(),
-                                if (subtitleSettings.fontWeight >= 700) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
-                            )
-                        )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(onClick = { videoActivity?.setExternalDisplayMode(false) }) {
+                        Text("Move to Phone")
                     }
                 }
-            },
-        )
+            } else if (externalDisplay != null) {
+                FilledTonalButton(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .displayCutoutPadding()
+                        .padding(16.dp),
+                    onClick = { videoActivity?.setExternalDisplayMode(true) },
+                ) {
+                    Text("External Display")
+                }
+            }
+        }
         if (showControls)
             CompositionLocalProvider(LocalPlayer provides exoPlayer) {
                 controls(exoPlayer)
