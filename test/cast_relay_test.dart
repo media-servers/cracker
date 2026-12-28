@@ -212,6 +212,14 @@ void main() {
         final code = proxy.browserCode;
         expect(RegExp(r'^\d{6}$').hasMatch(code), isTrue);
 
+        // Health check /ping returns 200 "pong" with contentLength 4
+        final pingReq = await client.getUrl(uri.replace(path: '/ping', query: ''));
+        final pingResp = await pingReq.close();
+        final pingBody = await pingResp.transform(utf8.decoder).join();
+        expect(pingResp.statusCode, HttpStatus.ok);
+        expect(pingResp.contentLength, 4);
+        expect(pingBody, 'pong');
+
         // Wrong code on /r/ returns 404
         final badPageReq = await client.getUrl(uri.replace(path: '/r/000000', query: ''));
         final badPageResp = await badPageReq.close();

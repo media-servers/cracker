@@ -206,8 +206,10 @@ class LocalMediaProxy {
         _log.fine('Port 8989 busy ($e), falling back to ephemeral port');
         server = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
       }
-      server.listen(_handle, onError: (error) => _log.warning('Proxy server error: $error'));
+      unawaited(_serveLoop(server));
       _log.info('Local media proxy listening on 0.0.0.0:${server.port}');
+      // ignore: avoid_print
+      print('[Cast.proxy] Listening on 0.0.0.0:${server.port}');
       return server;
     } catch (error) {
       _log.severe('Failed to start local media proxy: $error');
@@ -215,27 +217,66 @@ class LocalMediaProxy {
     }
   }
 
+  Future<void> _serveLoop(HttpServer server) async {
+    try {
+      await for (final request in server) {
+        unawaited(_handle(request));
+      }
+    } catch (error) {
+      _log.warning('Proxy server loop error: $error');
+    }
+  }
+
   Future<void> _handle(HttpRequest request) async {
     final segments = request.uri.pathSegments.where((s) => s.isNotEmpty).toList();
     final response = request.response;
     var upgradedToWs = false;
+    var responseClosed = false;
+    final rawRemote = request.connectionInfo?.remoteAddress.address ?? '';
+    final remoteIp = normalizeIp(rawRemote);
+
+    Future<void> closeResponse() async {
+      if (responseClosed || upgradedToWs) return;
+      responseClosed = true;
+      try {
+        await response.close();
+      } catch (_) {}
+    }
 
     try {
-      final rawRemote = request.connectionInfo?.remoteAddress.address ?? '';
-      final remoteIp = normalizeIp(rawRemote);
       _log.info('Incoming ${request.method} ${request.uri.path} from $rawRemote (normalized=$remoteIp)');
+      // ignore: avoid_print
+      print('[Cast.proxy] Incoming ${request.method} ${request.uri.path} from $rawRemote (normalized=$remoteIp)');
 
       if (remoteIp.isNotEmpty && !isAllowedLanClient(remoteIp)) {
-        _log.warning('Rejected ${request.method} ${request.uri.path} from $rawRemote: non-LAN / Tailscale IP ($remoteIp)');
-        final msg = utf8.encode(
-          '<!DOCTYPE html><html><body><h3>403 Forbidden</h3>'
-          '<p>Local LAN access only ($remoteIp rejected).</p></body></html>',
-        );
+        final msgText = '403 Forbidden: client IP $remoteIp (raw=$rawRemote) is not in allowed LAN ranges';
+        _log.warning(msgText);
+        // ignore: avoid_print
+        print('[Cast.proxy] ${request.method} ${request.uri.path} from $rawRemote -> 403 ($remoteIp)');
+        final msg = utf8.encode(msgText);
         response.statusCode = HttpStatus.forbidden;
-        response.headers.contentType = ContentType('text', 'html', charset: 'utf-8');
+        response.headers.contentType = ContentType.text;
         response.contentLength = msg.length;
         response.add(msg);
-        await response.close();
+        await closeResponse();
+        return;
+      }
+
+      // Health check route: GET /ping -> 200 "pong"
+      if ((request.method == 'GET' || request.method == 'HEAD') &&
+          segments.length == 1 &&
+          segments[0] == 'ping') {
+        final bytes = utf8.encode('pong');
+        response.statusCode = HttpStatus.ok;
+        response.headers.contentType = ContentType.text;
+        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        response.contentLength = bytes.length;
+        if (request.method != 'HEAD') {
+          response.add(bytes);
+        }
+        // ignore: avoid_print
+        print('[Cast.proxy] ${request.method} /ping from $rawRemote -> 200');
+        await closeResponse();
         return;
       }
 
@@ -262,7 +303,9 @@ class LocalMediaProxy {
         if (request.method != 'HEAD') {
           response.add(bytes);
         }
-        await response.close();
+        // ignore: avoid_print
+        print('[Cast.proxy] ${request.method} ${request.uri.path} from $rawRemote -> 200 (${bytes.length} bytes)');
+        await closeResponse();
         return;
       }
 
@@ -431,7 +474,7 @@ class LocalMediaProxy {
       }
     } catch (error, stack) {
       _log.warning('Unhandled proxy error for ${request.method} ${request.uri.path}: $error', error, stack);
-      if (!upgradedToWs) {
+      if (!upgradedToWs && !responseClosed) {
         try {
           final errBytes = utf8.encode('Internal proxy error: $error');
           response.statusCode = HttpStatus.internalServerError;
@@ -441,11 +484,11 @@ class LocalMediaProxy {
         } catch (_) {}
       }
     } finally {
-      if (!upgradedToWs) {
-        try {
-          await response.close();
-        } catch (_) {}
+      if (!upgradedToWs && !responseClosed) {
+        // ignore: avoid_print
+        print('[Cast.proxy] ${request.method} ${request.uri.path} from $rawRemote -> ${response.statusCode}');
       }
+      await closeResponse();
     }
   }
 
