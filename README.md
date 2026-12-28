@@ -21,7 +21,7 @@
 <div align="center">
 
   [![Android Release Build](https://github.com/media-servers/cracker/actions/workflows/build-android.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/build-android.yml)
-  [![Daily Security Audit](https://github.com/media-servers/cracker/actions/workflows/daily-security-audit.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/daily-security-audit.yml)
+  [![Weekly Security Audit](https://github.com/media-servers/cracker/actions/workflows/weekly-security-audit.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/weekly-security-audit.yml)
   [![Latest Release](https://img.shields.io/github/v/release/media-servers/cracker?label=download&color=D48A2D)](https://github.com/media-servers/cracker/releases/latest)
   [![Get it on Obtainium](https://img.shields.io/badge/Obtainium-add%20app-D48A2D?logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/media-servers/cracker)
   [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
@@ -89,7 +89,7 @@ By default, Cracker is served at `http://localhost:8080` (override with `CRACKER
 
 - **Android Release Build** (`.github/workflows/build-android.yml`) — Builds & signs `android-arm64` APK with Java 21 (Temurin), verifies signature with `apksigner`, uploads artifact, and attaches `app-release.apk` to the GitHub Release.
 - **Multi-Platform Release Builds** — Run on every push/merge to `main` and `v*` tags: Web (Wasm) + Docker GHCR (`build-docker-ghcr.yml`), iOS (`build-ios.yml`), Windows (`build-windows.yml`), macOS (`build-macos.yml`), and Linux (`build-linux.yml` — `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and universal `.AppImage`).
-- **Daily Security Audit** (`.github/workflows/daily-security-audit.yml`) — Runs daily at `02:00 UTC` (`flutter pub outdated`, `dart pub audit` / `osv-scanner`), applies safe upgrades (`flutter pub upgrade --tighten`), verifies `flutter analyze --no-fatal-infos` and `flutter test`, commits updates, and triggers a fresh build.
+- **Weekly Security Audit** (`.github/workflows/weekly-security-audit.yml`) — Runs weekly on Mondays at `02:00 UTC` (`flutter pub outdated`, `dart pub audit` / `osv-scanner`), applies safe upgrades (`flutter pub upgrade --tighten`), verifies `flutter analyze --no-fatal-infos` and `flutter test`, bumps `pubspec.yaml` version, updates `CHANGELOG.md`, and pushes to `main` (without explicitly invoking a build job).
 
 ## License
 

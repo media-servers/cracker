@@ -1,8 +1,8 @@
-name: Daily Security Audit
+name: Weekly Security Audit
 
 on:
   schedule:
-    - cron: "0 2 * * *"
+    - cron: "0 2 * * 1" # Mondays at 02:00 UTC (~7:30 AM IST)
   workflow_dispatch:
 
 permissions:
@@ -10,13 +10,14 @@ permissions:
 
 jobs:
   audit-and-upgrade:
-    name: Dependency Security Audit & Safe Upgrade
+    name: Weekly Dependency Security Audit & Changelog Update
     runs-on: ubuntu-latest
-    outputs:
-      updated: ${{ steps.commit.outputs.updated }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.AUDIT_PUSH_TOKEN || github.token }}
 
       - name: Resolve Flutter version from .fvmrc
         run: |
@@ -39,7 +40,7 @@ jobs:
       - name: Run pub outdated & osv-scanner audit
         run: |
           {
-            echo "## Daily Security Audit Summary"
+            echo "## Weekly Security Audit Summary"
             echo ""
             echo "### \`flutter pub outdated\`"
             echo '```'
@@ -65,32 +66,48 @@ jobs:
 
       - name: Apply safe patch/minor upgrades
         run: |
-          flutter pub upgrade --tighten
+          flutter pub upgrade --tighten | tee /tmp/upgrade_output.txt
 
       - name: Verify analyze & tests
         run: |
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Commit & push updated pubspec files
-        id: commit
+      - name: Bump version, update CHANGELOG.md, and push
         run: |
           if git diff --quiet pubspec.yaml pubspec.lock; then
             echo "No dependency changes to commit."
-            echo "updated=false" >> "$GITHUB_OUTPUT"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add pubspec.yaml pubspec.lock
-            git commit -m "chore(deps): daily security audit & safe upgrade"
-            git push origin HEAD:main
-            echo "updated=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-  trigger-build:
-    name: Trigger Android Release Build
-    needs: audit-and-upgrade
-    if: needs.audit-and-upgrade.outputs.updated == 'true'
-    uses: ./.github/workflows/build-android.yml
-    permissions:
-      contents: write
+          NEXT_NUMBER=$(( $(git rev-list --count HEAD) + 1 ))
+          NEXT_NAME="0.14.${NEXT_NUMBER}"
+          TODAY=$(date -u +%Y-%m-%d)
+
+          # Update version in pubspec.yaml
+          sed -i -E "s/^version:.*/version: ${NEXT_NAME}+${NEXT_NUMBER}/" pubspec.yaml
+
+          # Extract upgraded package lines (e.g. "> pkg 1.2.3 (was 1.2.0)")
+          CHANGED_LINES=$(grep -E '^> ' /tmp/upgrade_output.txt | sed 's/^> /- `/' | sed 's/ (was /` (was /' | head -n 40 || true)
+          if [ -z "$CHANGED_LINES" ]; then
+            CHANGED_LINES="- Routine safe dependency updates (\`flutter pub upgrade --tighten\`)."
+          fi
+
+          # Prepend entry to CHANGELOG.md
+          {
+            echo "## v${NEXT_NAME} — ${TODAY}"
+            echo ""
+            echo "### Security Audit & Dependency Updates"
+            echo "${CHANGED_LINES}"
+            echo ""
+            if [ -f CHANGELOG.md ]; then
+              cat CHANGELOG.md
+            fi
+          } > /tmp/CHANGELOG.md
+          mv /tmp/CHANGELOG.md CHANGELOG.md
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pubspec.yaml pubspec.lock CHANGELOG.md
+          git commit -m "chore(deps): v${NEXT_NAME} weekly security audit & safe upgrade"
+          git push origin HEAD:main
