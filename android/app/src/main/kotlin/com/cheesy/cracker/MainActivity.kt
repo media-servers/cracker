@@ -153,6 +153,50 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     result.success(true)
                 }
 
+                "scanNsdOnWifi" -> {
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
+                    wifiDiscoveryHelper.scanNsdOnWifi(timeoutMs) { devices ->
+                        runOnUiThread { result.success(devices) }
+                    }
+                }
+
+                "isIgnoringBatteryOptimizations" -> {
+                    val ignoring = try {
+                        val pm = getSystemService(POWER_SERVICE) as PowerManager
+                        pm.isIgnoringBatteryOptimizations(packageName)
+                    } catch (e: Exception) {
+                        true
+                    }
+                    result.success(ignoring)
+                }
+
+                "requestIgnoreBatteryOptimizations" -> {
+                    val launched = try {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        true
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                            true
+                        } catch (_: Exception) {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:$packageName")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                                true
+                            }.getOrDefault(false)
+                        }
+                    }
+                    result.success(launched)
+                }
+
                 "stopCastRelayService" -> {
                     com.cheesy.cracker.player.ExternalPlaybackService.stop(applicationContext)
                     result.success(true)

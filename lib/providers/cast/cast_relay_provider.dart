@@ -75,6 +75,15 @@ class CastRelayState {
     this.relayUrl,
     this.subtitleVttUrl,
     this.upstreamUrl,
+    this.browserUrl,
+    this.browserCode,
+    this.browserConnected = false,
+    this.castingToBrowser = false,
+    this.browserPositionSec = 0,
+    this.browserDurationSec = 0,
+    this.browserVolume = 1.0,
+    this.browserBuffering = false,
+    this.ignoringBatteryOptimizations = true,
     this.error,
     this.contentType = 'video/mp4',
     this.receivers = const [],
@@ -89,6 +98,15 @@ class CastRelayState {
   final String? relayUrl;
   final String? subtitleVttUrl;
   final String? upstreamUrl;
+  final String? browserUrl;
+  final String? browserCode;
+  final bool browserConnected;
+  final bool castingToBrowser;
+  final double browserPositionSec;
+  final double browserDurationSec;
+  final double browserVolume;
+  final bool browserBuffering;
+  final bool ignoringBatteryOptimizations;
   final String? error;
   final String contentType;
   final List<CastReceiver> receivers;
@@ -103,6 +121,15 @@ class CastRelayState {
     String? relayUrl,
     String? subtitleVttUrl,
     String? upstreamUrl,
+    String? browserUrl,
+    String? browserCode,
+    bool? browserConnected,
+    bool? castingToBrowser,
+    double? browserPositionSec,
+    double? browserDurationSec,
+    double? browserVolume,
+    bool? browserBuffering,
+    bool? ignoringBatteryOptimizations,
     String? error,
     bool clearError = false,
     bool clearUrls = false,
@@ -121,6 +148,15 @@ class CastRelayState {
       relayUrl: clearUrls ? null : (relayUrl ?? this.relayUrl),
       subtitleVttUrl: clearUrls ? null : (subtitleVttUrl ?? this.subtitleVttUrl),
       upstreamUrl: clearUrls ? null : (upstreamUrl ?? this.upstreamUrl),
+      browserUrl: clearUrls ? null : (browserUrl ?? this.browserUrl),
+      browserCode: clearUrls ? null : (browserCode ?? this.browserCode),
+      browserConnected: browserConnected ?? this.browserConnected,
+      castingToBrowser: castingToBrowser ?? this.castingToBrowser,
+      browserPositionSec: browserPositionSec ?? this.browserPositionSec,
+      browserDurationSec: browserDurationSec ?? this.browserDurationSec,
+      browserVolume: browserVolume ?? this.browserVolume,
+      browserBuffering: browserBuffering ?? this.browserBuffering,
+      ignoringBatteryOptimizations: ignoringBatteryOptimizations ?? this.ignoringBatteryOptimizations,
       error: clearError ? null : (error ?? this.error),
       contentType: contentType ?? this.contentType,
       receivers: receivers ?? this.receivers,
@@ -135,9 +171,10 @@ final castRelayProvider = StateNotifierProvider<CastRelayNotifier, CastRelayStat
 });
 
 /// Serves media fetched over Tailscale/HTTPS from this device's LAN IP via
-/// Chudder's [LocalMediaProxy], discovers Google Cast receivers (mDNS),
+/// Chudder's [LocalMediaProxy], discovers Google Cast receivers (NSD + mDNS),
 /// Amazon Fire TV / DIAL devices (SSDP), and DLNA/UPnP renderers (SSDP),
-/// and casts directly with one tap via [CastV2Client].
+/// and casts directly with one tap via [CastV2Client], [DlnaClient], or the
+/// zero-install LAN Browser Receiver.
 class CastRelayNotifier extends StateNotifier<CastRelayState> {
   CastRelayNotifier() : super(const CastRelayState()) {
     _castClient.onPlayerStateChanged = (ps) {
@@ -147,6 +184,52 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       if (mounted) {
         state = state.copyWith(casting: false, clearCastState: true);
         unawaited(_stopCastRelayService());
+      }
+    };
+    _proxy.onBrowserConnectedChanged = (connected) {
+      if (!mounted) return;
+      if (connected) {
+        state = state.copyWith(
+          browserConnected: true,
+          casting: true,
+          castingToBrowser: true,
+          castPlayerState: 'PLAYING',
+          clearError: true,
+        );
+        unawaited(_startCastRelayService(title: _activeTitle, isPlaying: true));
+      } else {
+        final wasBrowser = state.castingToBrowser;
+        state = state.copyWith(
+          browserConnected: false,
+          castingToBrowser: false,
+          casting: wasBrowser ? false : state.casting,
+          clearCastState: wasBrowser,
+          browserBuffering: false,
+        );
+        if (wasBrowser && !state.casting) {
+          unawaited(_stopCastRelayService());
+        }
+      }
+    };
+    _proxy.onBrowserState = (payload) {
+      if (!mounted) return;
+      final isPlaying = payload['isPlaying'] == true;
+      final buffering = payload['buffering'] == true;
+      final pos = (payload['position'] as num?)?.toDouble() ?? state.browserPositionSec;
+      final dur = (payload['duration'] as num?)?.toDouble() ?? state.browserDurationSec;
+      final vol = (payload['volume'] as num?)?.toDouble() ?? state.browserVolume;
+      final nextState = buffering ? 'BUFFERING' : (isPlaying ? 'PLAYING' : 'PAUSED');
+      final changedPlaying = _lastBrowserIsPlaying != isPlaying;
+      _lastBrowserIsPlaying = isPlaying;
+      state = state.copyWith(
+        browserPositionSec: pos,
+        browserDurationSec: dur,
+        browserVolume: vol.clamp(0.0, 1.0),
+        browserBuffering: buffering,
+        castPlayerState: state.castingToBrowser ? nextState : state.castPlayerState,
+      );
+      if (state.castingToBrowser && changedPlaying) {
+        unawaited(_updateCastRelayService(isPlaying: isPlaying));
       }
     };
     if (Platform.isAndroid) {
@@ -163,11 +246,37 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
           }
         }
       });
+      unawaited(checkBatteryOptimization());
     }
   }
 
   static const MethodChannel _discoveryChannel = MethodChannel('com.cheesy.cracker/cast_discovery');
   String _activeTitle = 'Cracker Cast';
+  bool? _lastBrowserIsPlaying;
+
+  Future<bool> checkBatteryOptimization() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ignoring = await _discoveryChannel.invokeMethod<bool>('isIgnoringBatteryOptimizations');
+      final result = ignoring ?? true;
+      if (mounted) {
+        state = state.copyWith(ignoringBatteryOptimizations: result);
+      }
+      return result;
+    } catch (e) {
+      debugPrint('[CastDiscovery] isIgnoringBatteryOptimizations failed: $e');
+      return true;
+    }
+  }
+
+  Future<void> requestBatteryOptimizationExemption() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _discoveryChannel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
+    } catch (e) {
+      debugPrint('[CastDiscovery] requestIgnoreBatteryOptimizations failed: $e');
+    }
+  }
 
   Future<void> _startCastRelayService({String? title, bool isPlaying = true}) async {
     if (!Platform.isAndroid) return;
@@ -527,7 +636,34 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         debugPrint('[CastDiscovery] Android Wi-Fi mDNS scan error: $e');
       });
 
-      await Future.wait([ssdpFuture, mdnsFuture]);
+      final nsdFuture = _discoveryChannel.invokeListMethod<dynamic>('scanNsdOnWifi', {
+        'timeoutMs': timeoutMs,
+      }).then((items) {
+        if (items == null) return;
+        for (final item in items) {
+          if (item is Map) {
+            final host = (item['host'] as String?)?.trim() ?? '';
+            if (host.isEmpty) continue;
+            final port = (item['port'] as num?)?.toInt() ?? 8009;
+            final name = (item['name'] as String?)?.trim();
+            final model = (item['model'] as String?)?.trim();
+            final receiver = CastReceiver(
+              name: (name != null && name.isNotEmpty) ? name : 'Google Cast ($host)',
+              host: host,
+              port: port,
+              model: model,
+              kind: CastReceiverKind.googleCast,
+            );
+            found[receiver.id] = receiver;
+            debugPrint('[CastDiscovery] NSD found Google Cast: ${receiver.name} ($host:$port)');
+            rebuild();
+          }
+        }
+      }).catchError((Object e) {
+        debugPrint('[CastDiscovery] Android NSD scan error: $e');
+      });
+
+      await Future.wait([ssdpFuture, mdnsFuture, nsdFuture]);
       if (mounted) state = state.copyWith(scanning: false);
       return;
     }
@@ -611,6 +747,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
 
   Future<String?> startRelay({
     required String upstreamUrl,
+    String? title,
     String? subtitleUpstreamUrl,
     String? rendererHost,
     int? rendererPort,
@@ -620,6 +757,10 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       state = state.copyWith(error: 'Please enter a valid stream URL.');
       return null;
     }
+    if (title != null && title.trim().isNotEmpty) {
+      _activeTitle = title.trim();
+    }
+    _proxy.setBrowserTitle(_activeTitle);
     state = state.copyWith(loading: true, clearError: true);
     _proxy.subtitleUpstreamUrl =
         subtitleUpstreamUrl?.trim().isNotEmpty == true ? subtitleUpstreamUrl!.trim() : null;
@@ -634,7 +775,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       if (url == null) {
         state = state.copyWith(
           loading: false,
-          error: 'No LAN IP address found. Connect to Wi-Fi on the same network as your Cast receiver.',
+          error: 'No non-VPN LAN IP address found (192.168.x.x / 10.x.x.x / 172.16–31.x.x). Connect to Wi-Fi on the same network as your receiver.',
         );
         return null;
       }
@@ -643,15 +784,29 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         'default/fetchIp=${netInfo.defaultNetworkIp})',
       );
       final vttUrl = _proxy.subtitleUpstreamUrl != null ? _proxy.vttUrlFor(Uri.parse(url)) : null;
+      final browserUrl = _proxy.browserUrl;
+      final browserCode = _proxy.browserCode.isNotEmpty ? _proxy.browserCode : null;
       state = state.copyWith(
         isRunning: true,
         loading: false,
         relayUrl: url,
         subtitleVttUrl: vttUrl,
         upstreamUrl: trimmed,
+        browserUrl: browserUrl,
+        browserCode: browserCode,
         contentType: _proxy.contentType,
       );
-      unawaited(_startCastRelayService(isPlaying: state.casting));
+      if (_proxy.hasBrowserClient) {
+        _proxy.sendBrowserCommand(
+          'load',
+          url: url,
+          title: _activeTitle,
+          subtitleUrl: vttUrl,
+        );
+        unawaited(_startCastRelayService(title: _activeTitle, isPlaying: true));
+      } else if (state.casting) {
+        unawaited(_startCastRelayService(title: _activeTitle, isPlaying: state.castPlayerState != 'PAUSED'));
+      }
       return url;
     } catch (e) {
       state = state.copyWith(
@@ -660,6 +815,21 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       );
       return null;
     }
+  }
+
+  /// Prepares the LAN-only Browser/Laptop receiver URL and 6-digit code.
+  Future<String?> startBrowserCast({
+    required String upstreamUrl,
+    String title = 'Cracker Stream',
+    String? subtitleUpstreamUrl,
+  }) async {
+    final relayUrl = await startRelay(
+      upstreamUrl: upstreamUrl,
+      title: title,
+      subtitleUpstreamUrl: subtitleUpstreamUrl,
+    );
+    if (relayUrl == null) return null;
+    return state.browserUrl;
   }
 
   /// True one-tap Cast: starts LocalMediaProxy on the physical Wi-Fi LAN,
@@ -674,12 +844,14 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     _activeTitle = title.trim().isNotEmpty ? title.trim() : 'Cracker Cast';
     state = state.copyWith(
       selectedReceiver: receiver,
+      castingToBrowser: false,
       loading: true,
       clearError: true,
     );
 
     final relayUrl = await startRelay(
       upstreamUrl: upstreamUrl,
+      title: title,
       subtitleUpstreamUrl: subtitleUpstreamUrl,
       rendererHost: receiver.host,
       rendererPort: receiver.port,
@@ -699,6 +871,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         state = state.copyWith(
           loading: false,
           casting: true,
+          castingToBrowser: false,
           castPlayerState: state.castPlayerState ?? 'PLAYING',
         );
         unawaited(_startCastRelayService(title: title, isPlaying: true));
@@ -707,7 +880,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
         state = state.copyWith(
           loading: false,
           casting: false,
-          error: 'Cast to ${receiver.name} failed: $e',
+          error: 'Could not connect to ${receiver.name} (${receiver.host}:${receiver.port}): $e',
         );
         return false;
       }
@@ -729,6 +902,7 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
           state = state.copyWith(
             loading: false,
             casting: true,
+            castingToBrowser: false,
             castPlayerState: 'PLAYING',
           );
           unawaited(_startCastRelayService(title: title, isPlaying: true));
@@ -744,13 +918,23 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       }
     }
 
-    // DIAL-only receiver without AVTransport: leave the LAN relay ready to share/copy.
-    state = state.copyWith(loading: false);
-    unawaited(_startCastRelayService(title: title, isPlaying: false));
-    return true;
+    // Explicit inline error instead of silently falling back to screen mirroring.
+    state = state.copyWith(
+      loading: false,
+      casting: false,
+      error: '${receiver.name} does not expose a direct Cast/DLNA playback endpoint (DIAL / Mirror Only). '
+          'Use the Laptop / Web Browser receiver above or copy the LAN relay URL.',
+    );
+    return false;
   }
 
   Future<void> castPlay() async {
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('play');
+      if (mounted) state = state.copyWith(castPlayerState: 'PLAYING');
+      unawaited(_updateCastRelayService(isPlaying: true));
+      return;
+    }
     if (_dlnaClient.isConnected) {
       await _dlnaClient.play();
       if (mounted) state = state.copyWith(castPlayerState: 'PLAYING');
@@ -758,10 +942,17 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       return;
     }
     await _castClient.play();
+    if (mounted) state = state.copyWith(castPlayerState: 'PLAYING');
     unawaited(_updateCastRelayService(isPlaying: true));
   }
 
   Future<void> castPause() async {
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('pause');
+      if (mounted) state = state.copyWith(castPlayerState: 'PAUSED');
+      unawaited(_updateCastRelayService(isPlaying: false));
+      return;
+    }
     if (_dlnaClient.isConnected) {
       await _dlnaClient.pause();
       if (mounted) state = state.copyWith(castPlayerState: 'PAUSED');
@@ -769,11 +960,39 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
       return;
     }
     await _castClient.pause();
+    if (mounted) state = state.copyWith(castPlayerState: 'PAUSED');
     unawaited(_updateCastRelayService(isPlaying: false));
   }
 
+  Future<void> castSeek(double seconds) async {
+    final target = seconds < 0 ? 0.0 : seconds;
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('seek', value: target);
+      if (mounted) state = state.copyWith(browserPositionSec: target);
+      return;
+    }
+    if (_castClient.isConnected) {
+      await _castClient.seek(target);
+    }
+  }
+
+  Future<void> castSetVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 1.0);
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('volume', value: clamped);
+      if (mounted) state = state.copyWith(browserVolume: clamped);
+      return;
+    }
+    if (_castClient.isConnected) {
+      await _castClient.setVolume(clamped);
+      if (mounted) state = state.copyWith(browserVolume: clamped);
+    }
+  }
+
   Future<void> castStop() async {
-    if (_dlnaClient.isConnected) {
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('stop');
+    } else if (_dlnaClient.isConnected) {
       await _dlnaClient.stop();
     } else {
       await _castClient.stop();
@@ -783,10 +1002,20 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
   }
 
   Future<void> castDisconnect() async {
+    if (state.castingToBrowser && _proxy.hasBrowserClient) {
+      _proxy.sendBrowserCommand('stop');
+    }
     _dlnaClient.disconnect();
     await _castClient.disconnect();
     unawaited(_stopCastRelayService());
-    if (mounted) state = state.copyWith(casting: false, clearCastState: true, clearSelected: true);
+    if (mounted) {
+      state = state.copyWith(
+        casting: false,
+        castingToBrowser: false,
+        clearCastState: true,
+        clearSelected: true,
+      );
+    }
   }
 
   Future<void> stopRelay() async {
@@ -794,7 +1023,11 @@ class CastRelayNotifier extends StateNotifier<CastRelayState> {
     await _castClient.disconnect();
     await _proxy.stop();
     unawaited(_stopCastRelayService());
-    state = CastRelayState(receivers: state.receivers, scanning: state.scanning);
+    state = CastRelayState(
+      receivers: state.receivers,
+      scanning: state.scanning,
+      ignoringBatteryOptimizations: state.ignoringBatteryOptimizations,
+    );
   }
 
   Uint8List _buildMdnsPtrQuery(String name) {

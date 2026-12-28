@@ -167,6 +167,103 @@ void main() {
         ),
         '192.168.1.25',
       );
+      expect(
+        LocalMediaProxy.selectRelayIp(
+          ['100.101.202.5', '8.8.8.8', '1.1.1.1'],
+          preferredLanIp: '203.0.113.10',
+        ),
+        isNull,
+      );
+      expect(LocalMediaProxy.isLanIp('192.168.1.5'), isTrue);
+      expect(LocalMediaProxy.isLanIp('10.0.0.5'), isTrue);
+      expect(LocalMediaProxy.isLanIp('172.16.0.5'), isTrue);
+      expect(LocalMediaProxy.isLanIp('172.32.0.5'), isFalse);
+      expect(LocalMediaProxy.isLanIp('100.64.0.5'), isFalse);
+      expect(LocalMediaProxy.isLanIp('8.8.8.8'), isFalse);
+    });
+  });
+
+  group('LocalMediaProxy Browser Receiver (/r/<code> + /ws)', () {
+    test('serves self-contained dark HTML5 receiver, rejects bad codes, and syncs WebSocket commands/state',
+        () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        req.response.headers.contentType = ContentType('video', 'mp4');
+        req.response.write('test');
+        await req.response.close();
+      });
+
+      final proxy = LocalMediaProxy();
+      final client = HttpClient();
+      WebSocket? ws;
+      try {
+        proxy.setBrowserTitle('Test <Movie>');
+        final relayUrl = await proxy.start(
+          'http://127.0.0.1:${upstream.port}/video.mp4',
+          preferredLanIp: '192.168.1.42',
+        );
+        expect(relayUrl, isNotNull);
+        final uri = Uri.parse(relayUrl!).replace(host: '127.0.0.1');
+        final code = proxy.browserCode;
+        expect(RegExp(r'^\d{6}$').hasMatch(code), isTrue);
+
+        // Wrong code on /r/ returns 404
+        final badPageReq = await client.getUrl(uri.replace(path: '/r/000000', query: ''));
+        final badPageResp = await badPageReq.close();
+        await badPageResp.drain();
+        expect(badPageResp.statusCode, HttpStatus.notFound);
+
+        // Valid code on /r/<code> returns self-contained dark HTML5 page
+        final pageReq = await client.getUrl(uri.replace(path: '/r/$code', query: ''));
+        final pageResp = await pageReq.close();
+        final html = await pageResp.transform(utf8.decoder).join();
+        expect(pageResp.statusCode, HttpStatus.ok);
+        expect(html, contains('<video'));
+        expect(html, contains('Test &lt;Movie&gt;'));
+        expect(html, contains('Code: $code'));
+        expect(html, isNot(contains('https://')));
+        expect(html, isNot(contains('http://')));
+
+        // Wrong code on /ws returns 403 Forbidden
+        final badWsReq = await client.getUrl(uri.replace(path: '/ws', query: 'code=000000'));
+        final badWsResp = await badWsReq.close();
+        await badWsResp.drain();
+        expect(badWsResp.statusCode, HttpStatus.forbidden);
+
+        // Valid WebSocket connects, exchanges state and commands
+        final connectedEvents = <bool>[];
+        final states = <Map<String, dynamic>>[];
+        proxy.onBrowserConnectedChanged = connectedEvents.add;
+        proxy.onBrowserState = states.add;
+
+        ws = await WebSocket.connect('ws://127.0.0.1:${uri.port}/ws?code=$code');
+        final received = <Map<String, dynamic>>[];
+        final sub = ws.listen((raw) {
+          if (raw is String) received.add(jsonDecode(raw) as Map<String, dynamic>);
+        });
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(proxy.hasBrowserClient, isTrue);
+        expect(connectedEvents, contains(true));
+
+        proxy.sendBrowserCommand('seek', value: 42.5);
+        ws.add(jsonEncode({'position': 42.5, 'duration': 120.0, 'isPlaying': true, 'buffering': false, 'volume': 0.8}));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(received.any((m) => m['cmd'] == 'seek' && m['value'] == 42.5), isTrue);
+        expect(states.any((s) => s['position'] == 42.5 && s['isPlaying'] == true), isTrue);
+
+        await sub.cancel();
+        await ws.close();
+        ws = null;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(proxy.hasBrowserClient, isFalse);
+      } finally {
+        await ws?.close();
+        await proxy.stop();
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
     });
   });
 

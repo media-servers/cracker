@@ -184,6 +184,15 @@ class CastV2Client {
     });
   }
 
+  Future<void> setVolume(double level) async {
+    if (_socket == null) return;
+    _send(_defaultSender, _platformReceiver, _receiverNs, {
+      'type': 'SET_VOLUME',
+      'volume': {'level': level.clamp(0.0, 1.0)},
+      'requestId': _nextReqId(),
+    });
+  }
+
   Future<void> disconnect() async {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;

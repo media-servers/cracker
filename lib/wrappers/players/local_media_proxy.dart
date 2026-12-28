@@ -50,11 +50,59 @@ class LocalMediaProxy {
   /// guessing the port. Renewed for every item.
   String _secret = '';
 
+  /// Random 6-digit session code for the zero-install LAN Browser/Laptop receiver.
+  String _browserCode = '';
+  String _browserTitle = 'Cracker Stream';
+  String? _lastMediaUrl;
+  final Set<WebSocket> _browserSockets = {};
+
+  void Function(bool connected)? onBrowserConnectedChanged;
+  void Function(Map<String, dynamic> state)? onBrowserState;
+
   static final _random = Random.secure();
 
   static String _newSecret() => List.generate(16, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  static String _newBrowserCode() => (100000 + _random.nextInt(900000)).toString();
 
   bool get isRunning => _server != null;
+  String get browserCode => _browserCode;
+  bool get hasBrowserClient => _browserSockets.isNotEmpty;
+  String? get browserUrl => _lastMediaUrl != null && _browserCode.isNotEmpty
+      ? browserUrlFor(Uri.parse(_lastMediaUrl!))
+      : null;
+
+  String browserUrlFor(Uri mediaUrl) =>
+      Uri(scheme: 'http', host: mediaUrl.host, port: mediaUrl.port, path: '/r/$_browserCode').toString();
+
+  void setBrowserTitle(String title) {
+    final trimmed = title.trim();
+    if (trimmed.isNotEmpty) _browserTitle = trimmed;
+  }
+
+  /// Sends a JSON remote command (`play`, `pause`, `seek`, `volume`, `stop`, `load`)
+  /// to all connected LAN browser receiver WebSockets.
+  void sendBrowserCommand(
+    String cmd, {
+    double? value,
+    String? url,
+    String? title,
+    String? subtitleUrl,
+  }) {
+    final payload = jsonEncode({
+      'cmd': cmd,
+      'value': ?value,
+      'url': ?url,
+      'title': ?title,
+      'subtitleUrl': ?subtitleUrl,
+    });
+    for (final ws in _browserSockets.toList()) {
+      try {
+        ws.add(payload);
+      } catch (_) {
+        _browserSockets.remove(ws);
+      }
+    }
+  }
 
   /// [srt] as WebVTT, the only text subtitles a Chromecast reads: the header,
   /// and the decimal comma of its times written as a point.
@@ -116,9 +164,13 @@ class LocalMediaProxy {
     }
     _token++;
     _secret = _newSecret();
+    if (_browserCode.isEmpty) {
+      _browserCode = _newBrowserCode();
+    }
     final url = 'http://$ip:${server.port}/$_secret/media${_extensionForType(contentType)}?t=$_token';
+    _lastMediaUrl = url;
     _log.info('Proxy URL for renderer: http://$ip:${server.port}/…/media${_extensionForType(contentType)} '
-        '(upstream type $contentType)');
+        '(upstream type $contentType, browser=/r/$_browserCode)');
     return url;
   }
 
@@ -160,6 +212,69 @@ class LocalMediaProxy {
   Future<void> _handle(HttpRequest request) async {
     final segments = request.uri.pathSegments;
     final response = request.response;
+
+    // Zero-install LAN Browser / Laptop receiver: GET /r/<code>
+    if (request.method == 'GET' &&
+        segments.length == 2 &&
+        segments[0] == 'r' &&
+        _browserCode.isNotEmpty &&
+        segments[1] == _browserCode) {
+      final hasSub = subtitleUpstreamUrl != null || subtitleText != null;
+      final mediaPath = '/$_secret/media${_extensionForType(contentType)}?t=$_token';
+      final subPath = hasSub ? '/$_secret/sub.vtt?t=$_token' : '';
+      final html = _buildBrowserReceiverHtml(
+        title: _browserTitle,
+        code: _browserCode,
+        mediaPath: mediaPath,
+        subPath: subPath,
+      );
+      response.statusCode = HttpStatus.ok;
+      response.headers.contentType = ContentType.html;
+      response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      response.write(html);
+      await response.close();
+      return;
+    }
+
+    // Remote control WebSocket: GET /ws?code=<code>
+    if (segments.length == 1 && segments[0] == 'ws') {
+      final code = request.uri.queryParameters['code'] ?? '';
+      if (_browserCode.isEmpty || code != _browserCode) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
+      if (!WebSocketTransformer.isUpgradeRequest(request)) {
+        response.statusCode = HttpStatus.badRequest;
+        await response.close();
+        return;
+      }
+      final ws = await WebSocketTransformer.upgrade(request);
+      _browserSockets.add(ws);
+      _log.info('Browser receiver connected (${request.connectionInfo?.remoteAddress.address})');
+      onBrowserConnectedChanged?.call(true);
+      ws.listen(
+        (raw) {
+          if (raw is! String) return;
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map<String, dynamic>) {
+              onBrowserState?.call(decoded);
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          _browserSockets.remove(ws);
+          onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
+        },
+        onError: (_) {
+          _browserSockets.remove(ws);
+          onBrowserConnectedChanged?.call(_browserSockets.isNotEmpty);
+        },
+      );
+      return;
+    }
+
     // Only URLs this proxy handed out, and only reads: the request is
     // replayed upstream with the user's credentials.
     if (_secret.isEmpty || segments.isEmpty || segments.first != _secret) {
@@ -284,6 +399,18 @@ class LocalMediaProxy {
   Future<void> stop() async {
     _upstreamUrl = null;
     _secret = '';
+    _browserCode = '';
+    _lastMediaUrl = null;
+    final hadBrowser = _browserSockets.isNotEmpty;
+    for (final ws in _browserSockets.toList()) {
+      try {
+        await ws.close();
+      } catch (_) {}
+    }
+    _browserSockets.clear();
+    if (hadBrowser) {
+      onBrowserConnectedChanged?.call(false);
+    }
     final server = _server;
     _server = null;
     try {
@@ -305,11 +432,13 @@ class LocalMediaProxy {
     return first == 100 && second != null && second >= 64 && second <= 127;
   }
 
-  /// Picks the local IPv4 the renderer can actually reach. On a multi-homed
-  /// machine (Wi-Fi + Tailscale VPN) this matters: prefer [preferredLanIp]
-  /// (from Android's physical `TRANSPORT_WIFI` + `NOT_VPN` network), then a
-  /// non-Tailscale address on the **same /24 subnet** as [rendererHost], then
-  /// any private LAN address, never preferring Tailscale (`100.64.0.0/10`).
+  /// Returns true if [ip] is a private RFC1918 LAN IPv4 address (`10.0.0.0/8`,
+  /// `172.16.0.0/12`, `192.168.0.0/16`) and NOT in Tailscale's CGNAT range.
+  static bool isLanIp(String ip) => _isPrivate(ip) && !isTailscaleIp(ip);
+
+  /// Picks the local IPv4 the renderer can actually reach. Strictly allows
+  /// non-VPN RFC1918 LAN addresses (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`)
+  /// and rejects Tailscale (`100.64.0.0/10`) and public/non-LAN IPs.
   static String? selectRelayIp(
     List<String> candidates, {
     String? rendererHost,
@@ -318,11 +447,11 @@ class LocalMediaProxy {
     final cleanedPreferred = preferredLanIp?.trim();
     if (cleanedPreferred != null &&
         cleanedPreferred.isNotEmpty &&
-        !isTailscaleIp(cleanedPreferred)) {
+        isLanIp(cleanedPreferred)) {
       return cleanedPreferred;
     }
 
-    final lanCandidates = candidates.where((ip) => !isTailscaleIp(ip)).toList();
+    final lanCandidates = candidates.where(isLanIp).toList();
 
     final rendererPrefix = _slash24(rendererHost);
     if (rendererPrefix != null) {
@@ -331,10 +460,7 @@ class LocalMediaProxy {
       }
     }
 
-    for (final ip in lanCandidates) {
-      if (_isPrivate(ip)) return ip;
-    }
-    return lanCandidates.isNotEmpty ? lanCandidates.first : (candidates.isNotEmpty ? candidates.first : null);
+    return lanCandidates.isNotEmpty ? lanCandidates.first : null;
   }
 
   static Future<String?> _localIp({
@@ -345,8 +471,8 @@ class LocalMediaProxy {
     final cleanedPreferred = preferredLanIp?.trim();
     if (cleanedPreferred != null &&
         cleanedPreferred.isNotEmpty &&
-        !isTailscaleIp(cleanedPreferred)) {
-      _log.info('Proxy using physical Wi-Fi LAN IP $cleanedPreferred (Tailscale excluded)');
+        isLanIp(cleanedPreferred)) {
+      _log.info('Proxy using physical Wi-Fi LAN IP $cleanedPreferred (Tailscale/non-LAN excluded)');
       return cleanedPreferred;
     }
 
@@ -360,7 +486,7 @@ class LocalMediaProxy {
           if (!iface.name.toLowerCase().contains('tun') &&
               !iface.name.toLowerCase().contains('tailscale'))
             for (final addr in iface.addresses)
-              if (!isTailscaleIp(addr.address)) addr.address,
+              if (isLanIp(addr.address)) addr.address,
       ];
 
       // Same-subnet match (the interface on the renderer's network).
@@ -430,5 +556,182 @@ class LocalMediaProxy {
     if (t.contains('ogg')) return '.ogg';
     if (t.contains('wav')) return '.wav';
     return '.mp4';
+  }
+
+  static String _escapeHtml(String value) => value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+
+  static String _buildBrowserReceiverHtml({
+    required String title,
+    required String code,
+    required String mediaPath,
+    required String subPath,
+  }) {
+    final safeTitle = _escapeHtml(title);
+    final safeCode = _escapeHtml(code);
+    final safeMedia = _escapeHtml(mediaPath);
+    final trackTag = subPath.isNotEmpty
+        ? '<track id="sub" kind="subtitles" label="Subtitles" src="${_escapeHtml(subPath)}" default>'
+        : '';
+
+    return '''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$safeTitle — Cracker Receiver</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}
+#wrap{display:flex;flex-direction:column;height:100%}
+#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}
+#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+#status{font-size:12px;color:#9ca3af}
+#status.ok{color:#4ade80}
+#code{font-family:monospace;background:#1a1a1a;padding:3px 7px;border-radius:6px;border:1px solid #333}
+button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}
+button:hover{background:#2d2d2d}
+video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <span id="title">$safeTitle</span>
+    <span id="code">Code: $safeCode</span>
+    <span id="status">Connecting...</span>
+    <button id="fs" type="button">Fullscreen</button>
+  </div>
+  <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="$safeMedia">$trackTag</video>
+</div>
+<script>
+(function(){
+  const v = document.getElementById('v');
+  const titleEl = document.getElementById('title');
+  const statusEl = document.getElementById('status');
+  const fsBtn = document.getElementById('fs');
+  const code = '$safeCode';
+  let ws = null;
+  let retryTimer = null;
+  let buffering = false;
+
+  fsBtn.addEventListener('click', function(){
+    if (!document.fullscreenElement) {
+      (document.documentElement.requestFullscreen || v.requestFullscreen || function(){}).call(v);
+    } else {
+      document.exitFullscreen();
+    }
+  });
+
+  function sendState() {
+    if (!ws || ws.readyState !== 1) return;
+    try {
+      ws.send(JSON.stringify({
+        position: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+        duration: Number.isFinite(v.duration) ? v.duration : 0,
+        isPlaying: !v.paused && !v.ended,
+        buffering: buffering,
+        volume: Number.isFinite(v.volume) ? v.volume : 1
+      }));
+    } catch (_) {}
+  }
+
+  function setStatus(text, ok) {
+    statusEl.textContent = text;
+    statusEl.className = ok ? 'ok' : '';
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    try {
+      ws = new WebSocket(proto + '//' + location.host + '/ws?code=' + encodeURIComponent(code));
+    } catch (_) {
+      setStatus('Disconnected', false);
+      retryTimer = setTimeout(connect, 2500);
+      return;
+    }
+    ws.onopen = function() {
+      setStatus('Connected to phone', true);
+      sendState();
+    };
+    ws.onclose = function() {
+      setStatus('Reconnecting...', false);
+      retryTimer = setTimeout(connect, 2500);
+    };
+    ws.onerror = function() {
+      setStatus('Connection error', false);
+    };
+    ws.onmessage = function(ev) {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (!msg || !msg.cmd) return;
+      switch (msg.cmd) {
+        case 'play':
+          v.play().catch(function(){});
+          break;
+        case 'pause':
+          v.pause();
+          break;
+        case 'seek':
+          if (typeof msg.value === 'number' && Number.isFinite(msg.value)) {
+            v.currentTime = Math.max(0, msg.value);
+          }
+          break;
+        case 'volume':
+          if (typeof msg.value === 'number' && Number.isFinite(msg.value)) {
+            v.volume = Math.max(0, Math.min(1, msg.value));
+            v.muted = v.volume === 0;
+          }
+          break;
+        case 'stop':
+          v.pause();
+          v.currentTime = 0;
+          break;
+        case 'load':
+          if (msg.title) {
+            titleEl.textContent = msg.title;
+            document.title = msg.title + ' — Cracker Receiver';
+          }
+          if (msg.url) {
+            v.src = msg.url;
+            const oldTrack = document.getElementById('sub');
+            if (oldTrack) oldTrack.remove();
+            if (msg.subtitleUrl) {
+              const t = document.createElement('track');
+              t.id = 'sub';
+              t.kind = 'subtitles';
+              t.label = 'Subtitles';
+              t.src = msg.subtitleUrl;
+              t.default = true;
+              v.appendChild(t);
+            }
+            v.load();
+            v.play().catch(function(){});
+          }
+          break;
+      }
+      sendState();
+    };
+  }
+
+  ['play','pause','ended','seeked','seeking','volumechange','loadedmetadata'].forEach(function(ev){
+    v.addEventListener(ev, function(){
+      if (ev === 'play' || ev === 'seeked') buffering = false;
+      sendState();
+    });
+  });
+  v.addEventListener('waiting', function(){ buffering = true; sendState(); });
+  v.addEventListener('playing', function(){ buffering = false; sendState(); });
+  setInterval(sendState, 1000);
+  connect();
+})();
+</script>
+</body>
+</html>''';
   }
 }

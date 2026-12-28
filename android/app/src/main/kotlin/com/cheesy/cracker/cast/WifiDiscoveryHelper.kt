@@ -6,7 +6,10 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
 import java.io.IOException
 import java.net.DatagramPacket
@@ -14,7 +17,10 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -186,21 +192,23 @@ class WifiDiscoveryHelper(context: Context) {
             activeScans.incrementAndGet()
             acquireMulticastLock()
 
-            var socket: DatagramSocket? = null
+            var socket: MulticastSocket? = null
+            var joinedInterface: NetworkInterface? = null
+            val ssdpAddr = InetAddress.getByName("239.255.255.250")
             try {
                 val net = ensureWifiNetwork(waitMs = 1500)
-                val wifiIp = extractIpv4(
-                    net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties,
-                    excludeTailscale = true
-                )
+                val lp = net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties
+                val wifiIp = extractIpv4(lp, excludeTailscale = true)
+                val wlanInterface = resolveWlanInterface(lp, wifiIp)
                 val defaultIp = getDefaultNetworkIp()
                 Log.i(
                     TAG,
-                    "SSDP scan starting: wifiLanIp=$wifiIp (boundToWifi=${net != null}), default/fetchIp=$defaultIp"
+                    "SSDP MulticastSocket scan starting: wifiLanIp=$wifiIp iface=${wlanInterface?.name} " +
+                        "(boundToWifi=${net != null}), default/fetchIp=$defaultIp"
                 )
 
-                // Create an unconnected socket before calling Network.bindSocket().
-                socket = DatagramSocket(null).apply {
+                // Create an unconnected MulticastSocket before calling Network.bindSocket().
+                socket = MulticastSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
                     soTimeout = 400
@@ -208,7 +216,7 @@ class WifiDiscoveryHelper(context: Context) {
                 if (net != null) {
                     try {
                         net.bindSocket(socket)
-                        Log.d(TAG, "SSDP socket bound to physical Wi-Fi Network=$net")
+                        Log.d(TAG, "SSDP MulticastSocket bound to physical Wi-Fi Network=$net")
                     } catch (e: IOException) {
                         Log.e(TAG, "IOException binding SSDP socket to Wi-Fi network: ${e.message}")
                     } catch (e: SecurityException) {
@@ -219,7 +227,22 @@ class WifiDiscoveryHelper(context: Context) {
                 }
 
                 socket.bind(InetSocketAddress(0))
-                val ssdpAddr = InetAddress.getByName("239.255.255.250")
+
+                if (wlanInterface != null) {
+                    try {
+                        socket.networkInterface = wlanInterface
+                        socket.joinGroup(InetSocketAddress(ssdpAddr, 1900), wlanInterface)
+                        joinedInterface = wlanInterface
+                        Log.d(TAG, "Joined SSDP multicast group 239.255.255.250:1900 on ${wlanInterface.name}")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to join SSDP group on ${wlanInterface.name}: ${e.message}")
+                    }
+                } else {
+                    runCatching {
+                        @Suppress("DEPRECATION")
+                        socket.joinGroup(ssdpAddr)
+                    }.onFailure { Log.w(TAG, "Fallback joinGroup failed: ${it.message}") }
+                }
 
                 fun sendBurst() {
                     for (st in targets) {
@@ -277,6 +300,11 @@ class WifiDiscoveryHelper(context: Context) {
             } catch (e: Exception) {
                 Log.e(TAG, "Unexpected error in SSDP scan: ${e.message}")
             } finally {
+                try {
+                    if (joinedInterface != null) {
+                        socket?.leaveGroup(InetSocketAddress(ssdpAddr, 1900), joinedInterface)
+                    }
+                } catch (_: Exception) {}
                 try {
                     socket?.close()
                 } catch (_: Exception) {}
@@ -383,6 +411,120 @@ class WifiDiscoveryHelper(context: Context) {
                 onComplete(results)
             }
         }
+    }
+
+    fun scanNsdOnWifi(
+        timeoutMs: Int,
+        onComplete: (List<Map<String, Any?>>) -> Unit
+    ) {
+        start()
+        executor.execute {
+            val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            if (nsdManager == null) {
+                Log.w(TAG, "NsdManager unavailable on this device")
+                onComplete(emptyList())
+                return@execute
+            }
+
+            activeScans.incrementAndGet()
+            acquireMulticastLock()
+            val discovered = ConcurrentHashMap<String, Map<String, Any?>>()
+            val resolveLock = Any()
+
+            val discoveryListener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {
+                    Log.d(TAG, "NsdManager discovery started for $regType")
+                }
+
+                override fun onServiceFound(service: NsdServiceInfo) {
+                    Log.d(TAG, "NsdManager found service: name='${service.serviceName}' type='${service.serviceType}'")
+                    val resolveListener = object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                            Log.w(TAG, "NsdManager resolve failed for '${serviceInfo.serviceName}': code=$errorCode")
+                        }
+
+                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
+                            val hostAddr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                serviceInfo.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+                                    ?: serviceInfo.host?.hostAddress
+                            } else {
+                                serviceInfo.host?.hostAddress
+                            }
+                            if (hostAddr.isNullOrBlank() || isTailscaleIp(hostAddr)) return
+
+                            val attrs = serviceInfo.attributes
+                            val fn = attrs["fn"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                            val md = attrs["md"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                            val name = fn ?: serviceInfo.serviceName
+                            val port = if (serviceInfo.port > 0) serviceInfo.port else 8009
+                            val key = "$hostAddr:$port"
+
+                            discovered[key] = mapOf(
+                                "name" to name,
+                                "host" to hostAddr,
+                                "port" to port,
+                                "model" to md,
+                            )
+                            Log.i(TAG, "NsdManager resolved Google Cast: '$name' at $hostAddr:$port (model=$md)")
+                        }
+                    }
+
+                    synchronized(resolveLock) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            nsdManager.resolveService(service, resolveListener)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "NsdManager resolveService error: ${e.message}")
+                        }
+                    }
+                }
+
+                override fun onServiceLost(service: NsdServiceInfo) {}
+                override fun onDiscoveryStopped(serviceType: String) {
+                    Log.d(TAG, "NsdManager discovery stopped for $serviceType")
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    Log.w(TAG, "NsdManager startDiscoveryFailed: code=$errorCode")
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    Log.w(TAG, "NsdManager stopDiscoveryFailed: code=$errorCode")
+                }
+            }
+
+            try {
+                nsdManager.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+                Thread.sleep(timeoutMs.coerceIn(1000, 10000).toLong())
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                Log.w(TAG, "NsdManager scan error: ${e.message}")
+            } finally {
+                runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
+                activeScans.decrementAndGet()
+                releaseMulticastLock()
+                Log.i(TAG, "NsdManager scan finished with ${discovered.size} Google Cast device(s)")
+                onComplete(discovered.values.toList())
+            }
+        }
+    }
+
+    private fun resolveWlanInterface(lp: LinkProperties?, wifiIp: String?): NetworkInterface? {
+        try {
+            val ifName = lp?.interfaceName
+            if (!ifName.isNullOrBlank()) {
+                NetworkInterface.getByName(ifName)?.let { return it }
+            }
+            if (!wifiIp.isNullOrBlank()) {
+                val target = InetAddress.getByName(wifiIp)
+                NetworkInterface.getByInetAddress(target)?.let { return it }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "resolveWlanInterface failed: ${e.message}")
+        }
+        return null
     }
 
     private fun ensureWifiNetwork(waitMs: Long): Network? {
