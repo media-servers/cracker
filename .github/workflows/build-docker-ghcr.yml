@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -19,6 +19,44 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Flutter version & release tag
+        run: |
+          if [ -f .fvmrc ]; then
+            FLUTTER_VERSION=$(jq -r '.flutter // "stable"' .fvmrc)
+          else
+            FLUTTER_VERSION="stable"
+          fi
+          BUILD_NUMBER=$(git rev-list --count HEAD)
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            BUILD_NAME="${GITHUB_REF_NAME#v}"
+          else
+            BUILD_NAME="0.14.${BUILD_NUMBER}"
+            TAG="v${BUILD_NAME}"
+          fi
+          echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Building Cracker Docker image ${TAG} (Flutter ${FLUTTER_VERSION})"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Web (Wasm + dart2js fallback)
+        run: |
+          flutter build web --release --wasm \
+            --build-name="${BUILD_NAME}" \
+            --build-number="${BUILD_NUMBER}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -37,6 +75,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ env.RELEASE_TAG }}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -45,9 +84,45 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: docker/Dockerfile.nginx
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Show Docker images in GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${RELEASE_TAG}"
+          IMAGE="ghcr.io/${{ github.repository }}"
+          IMAGE_LOWER=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=$(git rev-parse --short HEAD)
+
+          DOCKER_SECTION=$(printf '%s\n' \
+            "### 🐳 Docker Image (GHCR)" \
+            "" \
+            "Multi-arch Web (Wasm) image (\`linux/amd64\`, \`linux/arm64\`):" \
+            "" \
+            '```bash' \
+            "docker pull ${IMAGE_LOWER}:${TAG}" \
+            "docker pull ${IMAGE_LOWER}:latest" \
+            "docker pull ${IMAGE_LOWER}:sha-${SHORT_SHA}" \
+            '```' \
+            "" \
+            "Run with Docker Compose:" \
+            '```bash' \
+            "docker compose up -d" \
+            '```')
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Cracker ${TAG}" --notes "${DOCKER_SECTION}" || true
+          fi
+
+          CURRENT_NOTES=$(gh release view "$TAG" --json body -q '.body' 2>/dev/null || echo "")
+          if ! echo "$CURRENT_NOTES" | grep -q "ghcr.io/"; then
+            UPDATED_NOTES=$(printf "%s\n\n%s\n" "$CURRENT_NOTES" "$DOCKER_SECTION")
+            gh release edit "$TAG" --notes "$UPDATED_NOTES"
+          fi

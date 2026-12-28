@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve Flutter version & build version
         run: |
@@ -27,16 +29,19 @@ jobs:
           else
             FLUTTER_VERSION="stable"
           fi
-          BUILD_NUMBER="${{ github.run_number }}"
+          BUILD_NUMBER=$(git rev-list --count HEAD)
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
             BUILD_NAME="${GITHUB_REF_NAME#v}"
           else
-            BUILD_NAME="0.13.${BUILD_NUMBER}"
+            BUILD_NAME="0.14.${BUILD_NUMBER}"
+            TAG="v${BUILD_NAME}"
           fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
           echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
-          echo "Building Cracker ${BUILD_NAME} (versionCode ${BUILD_NUMBER})"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Building Cracker ${TAG} (versionCode ${BUILD_NUMBER})"
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -136,12 +141,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="v${BUILD_NAME}"
-          fi
+          TAG="${RELEASE_TAG}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker Android release build (arm64, versionCode ${BUILD_NUMBER})."
+            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker multi-platform release." || true
           fi
           gh release upload "$TAG" build/app/outputs/flutter-apk/app-release.apk --clobber

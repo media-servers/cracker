@@ -2,6 +2,8 @@ name: Windows Release Build
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -16,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve Flutter version & build version
         shell: bash
@@ -25,15 +29,18 @@ jobs:
           else
             FLUTTER_VERSION="stable"
           fi
-          BUILD_NUMBER="${{ github.run_number }}"
+          BUILD_NUMBER=$(git rev-list --count HEAD)
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
             BUILD_NAME="${GITHUB_REF_NAME#v}"
           else
-            BUILD_NAME="0.13.${BUILD_NUMBER}"
+            BUILD_NAME="0.14.${BUILD_NUMBER}"
+            TAG="v${BUILD_NAME}"
           fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
           echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -67,13 +74,12 @@ jobs:
           path: cracker-windows-x64.zip
 
       - name: Attach Windows zip to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${RELEASE_TAG}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker release."
+            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker multi-platform release." || true
           fi
           gh release upload "$TAG" cracker-windows-x64.zip --clobber
