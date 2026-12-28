@@ -4,11 +4,9 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.Display
-import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -24,15 +22,13 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.cheesy.cracker.composables.controls.CustomVideoControls
 import com.cheesy.cracker.composables.overlays.screensavers.ScreenSaver
 import com.cheesy.cracker.objects.VideoPlayerObject
 import com.cheesy.cracker.player.ExoPlayer
-import com.cheesy.cracker.player.VideoPresentation
+import com.cheesy.cracker.player.SecondaryDisplayHelper
 import com.cheesy.cracker.utility.ScaledContent
 import com.cheesy.cracker.utility.applyRefreshRate
 import com.cheesy.cracker.utility.leanBackEnabled
@@ -45,25 +41,27 @@ class VideoPlayerActivity : ComponentActivity() {
     private var originalModeId: Int? = null
     private var finishingWithModeReset = false
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager by lazy {
         getSystemService(DISPLAY_SERVICE) as DisplayManager
     }
-    private var videoPresentation: VideoPresentation? = null
+
+    private lateinit var secondaryDisplayHelper: SecondaryDisplayHelper
     private var phonePlayerView: PlayerView? = null
-    private var externalSurface: Surface? = null
+    private var externalHolder: SurfaceHolder? = null
     private var attachedListenerPlayer: Player? = null
-    private var externalModeEnabled = true
 
-    private val _externalDisplay = MutableStateFlow<Display?>(null)
-    val externalDisplay: StateFlow<Display?> = _externalDisplay.asStateFlow()
+    val isPrimary: Boolean
+        get() = if (::secondaryDisplayHelper.isInitialized) secondaryDisplayHelper.isPrimary else true
 
-    private val _isPresentingExternally = MutableStateFlow(false)
-    val isPresentingExternally: StateFlow<Boolean> = _isPresentingExternally.asStateFlow()
+    val externalDisplay: StateFlow<Display?>
+        get() = secondaryDisplayHelper.externalDisplay
+
+    val isPresentingExternally: StateFlow<Boolean>
+        get() = secondaryDisplayHelper.isPresentingExternally
 
     private val presentationPlayerListener = object : Player.Listener {
         override fun onCues(cueGroup: CueGroup) {
-            videoPresentation?.setCues(cueGroup)
+            secondaryDisplayHelper.presentation?.setCues(cueGroup)
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -72,33 +70,12 @@ class VideoPlayerActivity : ComponentActivity() {
             } else {
                 0f
             }
-            videoPresentation?.setVideoAspectRatio(ratio)
+            secondaryDisplayHelper.presentation?.setVideoAspectRatio(ratio)
             Log.d(
                 TAG,
                 "onVideoSizeChanged: ${videoSize.width}x${videoSize.height} ratio=$ratio " +
                     "isPlaying=${VideoPlayerObject.implementation.player?.isPlaying}",
             )
-        }
-    }
-
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) {
-            Log.i(TAG, "onDisplayAdded: displayId=$displayId")
-            refreshExternalDisplays()
-        }
-
-        override fun onDisplayRemoved(displayId: Int) {
-            Log.i(TAG, "onDisplayRemoved: displayId=$displayId")
-            if (videoPresentation?.display?.displayId == displayId) {
-                dismissPresentationAndReattachPhone()
-            }
-            refreshExternalDisplays()
-        }
-
-        override fun onDisplayChanged(displayId: Int) {
-            if (videoPresentation?.display?.displayId == displayId) {
-                refreshExternalDisplays()
-            }
         }
     }
 
@@ -115,6 +92,45 @@ class VideoPlayerActivity : ComponentActivity() {
 
         window.setFormat(PixelFormat.TRANSLUCENT)
 
+        // Modeled on VLC VideoHelper + DisplayManager: detect secondary display BEFORE
+        // Compose creates or attaches ExoPlayer to the phone's PlayerView.
+        secondaryDisplayHelper = SecondaryDisplayHelper(
+            context = this,
+            onDisplayChanged = { primary, display ->
+                if (!primary && display != null) {
+                    enterExternalDisplayMode(display)
+                } else {
+                    returnToPrimaryDisplay()
+                }
+            },
+            onSurfaceReady = { holder ->
+                externalHolder = holder
+                bindPlayerToExternalHolder(holder)
+            },
+            onSurfaceDestroyed = {
+                externalHolder = null
+                val player = VideoPlayerObject.implementation.player
+                Log.i(TAG, "onSurfaceDestroyed: clearing video surface (isPlaying=${player?.isPlaying})")
+                player?.clearVideoSurface()
+            },
+            onLayoutChanged = { width, height ->
+                val player = VideoPlayerObject.implementation.player
+                val vs = player?.videoSize
+                if (vs != null && vs.height > 0) {
+                    secondaryDisplayHelper.presentation?.setVideoAspectRatio(
+                        (vs.width * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    )
+                }
+                Log.d(TAG, "External display layout updated: ${width}x$height")
+            },
+        )
+
+        // Automatic startup check BEFORE setContent / attachViews.
+        val startupDisplay = secondaryDisplayHelper.checkDisplay()
+        if (!secondaryDisplayHelper.isPrimary && startupDisplay != null) {
+            enterExternalDisplayMode(startupDisplay)
+        }
+
         setContent {
             VideoPlayerTheme {
                 VideoPlayerScreen()
@@ -124,57 +140,138 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        displayManager.registerDisplayListener(displayListener, mainHandler)
-        refreshExternalDisplays()
+        secondaryDisplayHelper.start()
     }
 
     override fun onStop() {
-        displayManager.unregisterDisplayListener(displayListener)
-        dismissPresentationAndReattachPhone()
+        secondaryDisplayHelper.stop()
+        returnToPrimaryDisplay()
         super.onStop()
     }
 
     fun registerPhonePlayerView(view: PlayerView?) {
         phonePlayerView = view
-        if (view != null && !_isPresentingExternally.value) {
+        if (view == null) return
+
+        if (!isPrimary || secondaryDisplayHelper.isPresentingExternally.value) {
+            // Never attach ExoPlayer to the phone view while an external monitor is active.
+            view.player = null
+        } else {
             view.visibility = View.VISIBLE
             val player = VideoPlayerObject.implementation.player
             if (player != null && view.player !== player) {
                 view.player = player
             }
-        } else if (view != null && _isPresentingExternally.value) {
-            // Keep phone PlayerView detached while presenting externally.
-            view.player = null
         }
     }
 
     fun setExternalDisplayMode(enabled: Boolean) {
-        externalModeEnabled = enabled
-        Log.i(TAG, "setExternalDisplayMode: enabled=$enabled")
-        if (enabled) {
-            val display = _externalDisplay.value
-            if (display != null && display.isValid) {
-                showPresentationOn(display)
-            }
-        } else {
-            dismissPresentationAndReattachPhone()
-        }
+        secondaryDisplayHelper.setExternalModeEnabled(enabled)
     }
 
     /**
-     * Called after ExoPlayer finishes initializing inside Compose.
-     * Re-binds the player listener and attaches to the external Surface if ready.
+     * Called right after ExoPlayer is initialized inside Compose.
      */
     fun syncPlayerSurface() {
         val player = VideoPlayerObject.implementation.player ?: return
         attachPresentationListener(player)
 
-        val surface = externalSurface
-        if (_isPresentingExternally.value && surface != null && surface.isValid) {
-            bindPlayerToExternalSurface(surface)
-        } else if (!_isPresentingExternally.value) {
+        val holder = externalHolder
+        if (!isPrimary && holder != null && holder.surface?.isValid == true) {
+            bindPlayerToExternalHolder(holder)
+        } else if (!isPrimary) {
+            // Ensure phone surface stays detached while waiting for surfaceCreated().
+            phonePlayerView?.player = null
+            val d = secondaryDisplayHelper.externalDisplay.value
+            if (d != null && secondaryDisplayHelper.presentation?.isShowing != true) {
+                secondaryDisplayHelper.showPresentation(d)
+            }
+        } else {
             phonePlayerView?.let { pv ->
                 pv.visibility = View.VISIBLE
+                pv.player = player
+            }
+        }
+    }
+
+    private fun enterExternalDisplayMode(display: Display) {
+        val player = VideoPlayerObject.implementation.player
+        // Step 1: Clear the phone view & surface first.
+        phonePlayerView?.player = null
+        player?.clearVideoSurface()
+        externalHolder = null
+
+        // Step 2 & 3: Show VideoPresentation (sets Remote Control state & waits for surfaceCreated).
+        val shown = secondaryDisplayHelper.showPresentation(display)
+        if (!shown) {
+            returnToPrimaryDisplay()
+        }
+    }
+
+    /**
+     * Step 4: Bind ExoPlayer to the validated SurfaceHolder on the main thread.
+     */
+    private fun bindPlayerToExternalHolder(holder: SurfaceHolder) {
+        val player = VideoPlayerObject.implementation.player ?: run {
+            Log.w(TAG, "bindPlayerToExternalHolder: player is null; waiting for syncPlayerSurface()")
+            return
+        }
+        val surface = holder.surface
+        if (surface == null || !surface.isValid) {
+            Log.w(TAG, "bindPlayerToExternalHolder: holder.surface is not valid")
+            return
+        }
+
+        attachPresentationListener(player)
+
+        val wasPlayWhenReady = player.playWhenReady
+        val currentPos = player.currentPosition
+        val vs = player.videoSize
+        if (vs.height > 0) {
+            secondaryDisplayHelper.presentation?.setVideoAspectRatio(
+                (vs.width * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+            )
+        }
+
+        phonePlayerView?.player = null
+        player.setVideoSurfaceHolder(holder)
+        player.playWhenReady = wasPlayWhenReady
+        if (currentPos > 0L) {
+            player.seekTo(currentPos)
+        }
+
+        Log.i(
+            TAG,
+            "setVideoSurfaceHolder complete: isPrimary=$isPrimary surface.isValid=${surface.isValid} " +
+                "videoSize=${vs.width}x${vs.height} isPlaying=${player.isPlaying} " +
+                "playWhenReady=${player.playWhenReady} pos=$currentPos",
+        )
+    }
+
+    /**
+     * Strict VLC return sequence (External Monitor -> Phone / onDisplayRemoved):
+     * 1. Clear video surface BEFORE dismissing VideoPresentation.
+     * 2. Dismiss VideoPresentation safely.
+     * 3. Re-attach phonePlayerView.player = exoPlayer and force View.VISIBLE.
+     */
+    private fun returnToPrimaryDisplay() {
+        val player = VideoPlayerObject.implementation.player
+        if (secondaryDisplayHelper.presentation != null || externalHolder != null) {
+            Log.i(
+                TAG,
+                "Returning to primary display: clearing video surface before dismiss " +
+                    "(videoSize=${player?.videoSize?.width}x${player?.videoSize?.height}, isPlaying=${player?.isPlaying})",
+            )
+            player?.clearVideoSurface()
+            externalHolder = null
+        }
+
+        secondaryDisplayHelper.dismissPresentation()
+        detachPresentationListener()
+
+        phonePlayerView?.let { pv ->
+            pv.visibility = View.VISIBLE
+            if (player != null) {
                 pv.player = player
             }
         }
@@ -192,176 +289,6 @@ class VideoPlayerActivity : ComponentActivity() {
         attachedListenerPlayer = null
     }
 
-    private fun refreshExternalDisplays() {
-        val displays = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        val firstExternal = displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.isValid }
-        _externalDisplay.value = firstExternal
-
-        Log.i(
-            TAG,
-            "refreshExternalDisplays: count=${displays.size}, selected=" +
-                (firstExternal?.let { "id=${it.displayId} name='${it.name}' isValid=${it.isValid}" } ?: "none"),
-        )
-
-        if (firstExternal != null && externalModeEnabled) {
-            if (videoPresentation?.display?.displayId != firstExternal.displayId || videoPresentation?.isShowing != true) {
-                showPresentationOn(firstExternal)
-            }
-        } else {
-            dismissPresentationAndReattachPhone()
-        }
-    }
-
-    /**
-     * Strict VLC handoff sequence (Phone -> External Monitor):
-     * 1. Detach phone PlayerView (`player = null`) & call `exoPlayer.clearVideoSurface()`.
-     * 2. Switch phone UI to Remote Control state (`_isPresentingExternally.value = true`).
-     * 3. Create & call `videoPresentation.show()`.
-     * 4. Wait for `SurfaceHolder.Callback.surfaceCreated` -> `onSurfaceReady(surface)`.
-     */
-    private fun showPresentationOn(display: Display) {
-        val player = VideoPlayerObject.implementation.player
-        Log.i(
-            TAG,
-            "showPresentationOn: displayId=${display.displayId} name='${display.name}' isValid=${display.isValid} " +
-                "hasPlayer=${player != null} videoSize=${player?.videoSize?.width}x${player?.videoSize?.height} " +
-                "isPlaying=${player?.isPlaying}",
-        )
-        try {
-            if (videoPresentation?.display?.displayId == display.displayId && videoPresentation?.isShowing == true) {
-                return
-            }
-
-            // Step 1: Detach phone surface completely first.
-            phonePlayerView?.player = null
-            player?.clearVideoSurface()
-            externalSurface = null
-
-            // Clean up any stale presentation for another display.
-            videoPresentation?.let { old ->
-                old.clearCues()
-                if (old.isShowing) {
-                    runCatching { old.dismiss() }
-                }
-            }
-            videoPresentation = null
-
-            // Step 2: Switch phone UI to Remote Control state before showing presentation.
-            _isPresentingExternally.value = true
-
-            // Step 3: Create VideoPresentation with SurfaceHolder callbacks & call show().
-            val presentation = VideoPresentation(
-                outerContext = this,
-                display = display,
-                onSurfaceReady = { surface ->
-                    mainHandler.post {
-                        externalSurface = surface
-                        bindPlayerToExternalSurface(surface)
-                    }
-                },
-                onSurfaceDestroyedCallback = {
-                    mainHandler.post {
-                        externalSurface = null
-                        val activePlayer = VideoPlayerObject.implementation.player
-                        Log.i(
-                            TAG,
-                            "Clearing video surface on surfaceDestroyed (isPlaying=${activePlayer?.isPlaying})",
-                        )
-                        activePlayer?.clearVideoSurface()
-                    }
-                },
-            )
-            videoPresentation = presentation
-            Log.i(TAG, "Calling Presentation.show() for displayId=${display.displayId}")
-            presentation.show()
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception during Presentation.show() on display ${display.displayId}: ${e.message}", e)
-            dismissPresentationAndReattachPhone()
-        }
-    }
-
-    /**
-     * Step 4: Bind ExoPlayer to the validated external Surface on the main thread,
-     * preserving `playWhenReady` and nudging the decoder if frames stall.
-     */
-    private fun bindPlayerToExternalSurface(surface: Surface) {
-        val player = VideoPlayerObject.implementation.player ?: run {
-            Log.w(TAG, "bindPlayerToExternalSurface: player is null; waiting for syncPlayerSurface()")
-            return
-        }
-        if (!surface.isValid) {
-            Log.w(TAG, "bindPlayerToExternalSurface: surface is not valid")
-            return
-        }
-        attachPresentationListener(player)
-
-        val wasPlayWhenReady = player.playWhenReady
-        val currentPos = player.currentPosition
-        val vs = player.videoSize
-        if (vs.height > 0) {
-            videoPresentation?.setVideoAspectRatio((vs.width * vs.pixelWidthHeightRatio) / vs.height.toFloat())
-        }
-
-        // Ensure phone surface stays detached so there is no codec surface race.
-        phonePlayerView?.player = null
-        player.setVideoSurface(surface)
-        player.playWhenReady = wasPlayWhenReady
-        // Nudge the decoder so the current frame renders immediately on the new external surface.
-        if (currentPos > 0L) {
-            player.seekTo(currentPos)
-        }
-        Log.i(
-            TAG,
-            "Bound ExoPlayer to external surface (surface.isValid=${surface.isValid}, " +
-                "videoSize=${vs.width}x${vs.height}, isPlaying=${player.isPlaying}, " +
-                "playWhenReady=${player.playWhenReady}, pos=$currentPos)",
-        )
-    }
-
-    /**
-     * Strict VLC return sequence (External Monitor -> Phone / onDisplayRemoved):
-     * 1. Call `exoPlayer.clearVideoSurface()` BEFORE `videoPresentation.dismiss()`.
-     * 2. Dismiss `videoPresentation`.
-     * 3. Re-attach `phonePlayerView.player = exoPlayer` and force `View.VISIBLE`.
-     */
-    private fun dismissPresentationAndReattachPhone() {
-        val presentation = videoPresentation
-        val player = VideoPlayerObject.implementation.player
-
-        // Step 1: Clear external video surface BEFORE dismissing the Presentation.
-        if (presentation != null || externalSurface != null) {
-            Log.i(
-                TAG,
-                "Returning video to phone: clearing video surface before dismiss " +
-                    "(videoSize=${player?.videoSize?.width}x${player?.videoSize?.height}, isPlaying=${player?.isPlaying})",
-            )
-            player?.clearVideoSurface()
-            externalSurface = null
-        }
-
-        // Step 2: Dismiss the Presentation safely.
-        videoPresentation = null
-        try {
-            presentation?.clearCues()
-            if (presentation?.isShowing == true) {
-                presentation.dismiss()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Exception dismissing VideoPresentation: ${e.message}", e)
-        }
-
-        detachPresentationListener()
-        _isPresentingExternally.value = false
-
-        // Step 3: Re-attach ExoPlayer to phone PlayerView and ensure visibility.
-        phonePlayerView?.let { pv ->
-            pv.visibility = View.VISIBLE
-            if (player != null) {
-                pv.player = player
-            }
-        }
-    }
-
     suspend fun applyVideoRefreshRate(videoWidth: Int, videoHeight: Int, frameRate: Float) {
         val previousModeId = applyRefreshRate(window, displayManager, videoWidth, videoHeight, frameRate)
         // Keep the first captured mode across episode transitions so we restore the true original.
@@ -371,7 +298,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun finish() {
-        dismissPresentationAndReattachPhone()
+        returnToPrimaryDisplay()
         // Restore the original display mode and let the HDMI handshake settle while the window
         // and video surface are still alive. Switching during teardown can leave pass-through
         // soundbars/AVRs with a black screen that needs a power cycle.
@@ -396,7 +323,10 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        dismissPresentationAndReattachPhone()
+        if (::secondaryDisplayHelper.isInitialized) {
+            secondaryDisplayHelper.stop()
+            returnToPrimaryDisplay()
+        }
         phonePlayerView = null
         super.onDestroy()
         // Fallback for destruction without finish(); normally the mode is already restored.

@@ -273,7 +273,8 @@ internal fun ExoPlayer(
                     },
                 factory = {
                     PlayerView(it).apply {
-                        player = if (isPresentingExternally) null else exoPlayer
+                        val attachToPhone = (videoActivity?.isPrimary != false) && !isPresentingExternally
+                        player = if (attachToPhone) exoPlayer else null
                         useController = false
                         resizeMode = videoFit
                         layoutParams = ViewGroup.LayoutParams(

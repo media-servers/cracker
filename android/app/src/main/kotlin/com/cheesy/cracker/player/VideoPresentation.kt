@@ -3,13 +3,14 @@ package com.cheesy.cracker.player
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.os.Bundle
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -21,24 +22,26 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 
 /**
- * VLC-style secondary display presentation containing only a dedicated
- * [SurfaceView] (wrapped in [AspectRatioFrameLayout] for correct letterboxing)
- * and a layered [SubtitleView] — zero controls, zero chrome.
+ * VLC-style secondary display presentation containing a dedicated `SurfaceView`
+ * (`surface_video`) for video output and a translucent `SubtitleView` layered on
+ * top — zero playback controls, zero OSD chrome.
  *
- * ExoPlayer is NEVER attached inside [onCreate] or synchronously after [show];
- * callers must wait for [onSurfaceReady] fired from [SurfaceHolder.Callback.surfaceCreated].
+ * ExoPlayer is NEVER attached in [onCreate] or synchronously after [show];
+ * callers wait for [onSurfaceReady] fired exclusively from
+ * [SurfaceHolder.Callback.surfaceCreated].
  */
 @OptIn(UnstableApi::class)
 class VideoPresentation(
     outerContext: Context,
     display: Display,
-    private val onSurfaceReady: (Surface) -> Unit,
-    private val onSurfaceChangedCallback: (width: Int, height: Int) -> Unit = { _, _ -> },
+    private val onSurfaceReady: (SurfaceHolder) -> Unit,
     private val onSurfaceDestroyedCallback: () -> Unit,
+    private val onLayoutChangedCallback: (width: Int, height: Int) -> Unit = { _, _ -> },
 ) : Presentation(outerContext, display) {
 
-    private var surfaceView: SurfaceView? = null
+    private var rootFrame: FrameLayout? = null
     private var aspectRatioLayout: AspectRatioFrameLayout? = null
+    private var videoSurfaceView: SurfaceView? = null
     private var subtitleView: SubtitleView? = null
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
@@ -46,26 +49,46 @@ class VideoPresentation(
             val surface = holder.surface
             Log.i(
                 TAG,
-                "surfaceCreated on display ${display.displayId} (${display.name}): surface.isValid=${surface?.isValid}",
+                "surfaceCreated: displayId=${display.displayId} name='${display.name}' " +
+                    "surface.isValid=${surface?.isValid}",
             )
             if (surface != null && surface.isValid) {
-                onSurfaceReady(surface)
+                onSurfaceReady(holder)
             }
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             Log.d(
                 TAG,
-                "surfaceChanged on display ${display.displayId}: ${width}x$height format=$format valid=${holder.surface?.isValid}",
+                "surfaceChanged: displayId=${display.displayId} ${width}x$height " +
+                    "format=$format surface.isValid=${holder.surface?.isValid}",
             )
-            onSurfaceChangedCallback(width, height)
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
-            Log.i(TAG, "surfaceDestroyed on display ${display.displayId} (${display.name})")
+            Log.i(
+                TAG,
+                "surfaceDestroyed: displayId=${display.displayId} name='${display.name}'",
+            )
             onSurfaceDestroyedCallback()
         }
     }
+
+    private val layoutChangeListener =
+        View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val width = right - left
+            val height = bottom - top
+            val oldWidth = oldRight - oldLeft
+            val oldHeight = oldBottom - oldTop
+            if (width != oldWidth || height != oldHeight) {
+                Log.d(
+                    TAG,
+                    "VideoPresentation layout changed: ${oldWidth}x$oldHeight -> ${width}x$height",
+                )
+                aspectRatioLayout?.requestLayout()
+                onLayoutChangedCallback(width, height)
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,6 +108,7 @@ class VideoPresentation(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            addOnLayoutChangeListener(layoutChangeListener)
         }
 
         val ratioFrame = AspectRatioFrameLayout(context).apply {
@@ -96,8 +120,11 @@ class VideoPresentation(
             )
         }
 
-        val sv = SurfaceView(context).apply {
+        // Dedicated video surface (mirrors VLC's surface_video).
+        val surfaceVideo = SurfaceView(context).apply {
+            id = View.generateViewId()
             keepScreenOn = true
+            holder.setFormat(PixelFormat.TRANSLUCENT)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -105,6 +132,7 @@ class VideoPresentation(
             holder.addCallback(surfaceCallback)
         }
 
+        // Subtitle overlay layered cleanly above video surface.
         val subs = SubtitleView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -124,13 +152,14 @@ class VideoPresentation(
             setUserDefaultStyle()
         }
 
-        ratioFrame.addView(sv)
+        ratioFrame.addView(surfaceVideo)
         root.addView(ratioFrame)
         root.addView(subs)
         setContentView(root)
 
+        rootFrame = root
         aspectRatioLayout = ratioFrame
-        surfaceView = sv
+        videoSurfaceView = surfaceVideo
         subtitleView = subs
     }
 
@@ -149,7 +178,8 @@ class VideoPresentation(
     }
 
     override fun onStop() {
-        surfaceView?.holder?.removeCallback(surfaceCallback)
+        videoSurfaceView?.holder?.removeCallback(surfaceCallback)
+        rootFrame?.removeOnLayoutChangeListener(layoutChangeListener)
         clearCues()
         super.onStop()
     }
