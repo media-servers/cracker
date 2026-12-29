@@ -150,7 +150,19 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     subtitleText = subtitleText,
                                     artUpstreamUrl = artUpstreamUrl,
                                     allowTailscalePeers = allowTailscalePeers,
-                                )
+                                ).toMutableMap()
+                                val boundPort = (info["boundPort"] as? Int) ?: 0
+                                val mdnsName = if (boundPort > 0) {
+                                    wifiDiscoveryHelper.registerHttpService(boundPort)
+                                } else {
+                                    null
+                                }
+                                info["mdnsName"] = mdnsName
+                                info["mdnsUrl"] = if (!mdnsName.isNullOrBlank() && boundPort > 0) {
+                                    "http://$mdnsName.local:$boundPort"
+                                } else {
+                                    null
+                                }
                                 runOnUiThread { result.success(info) }
                             }
                         } catch (e: Exception) {
@@ -163,6 +175,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
 
                 "stopGo2TvServer" -> {
                     go2TvExecutor.execute {
+                        wifiDiscoveryHelper.unregisterHttpService()
                         go2TvHttpServer.stop()
                         runOnUiThread { result.success(true) }
                     }

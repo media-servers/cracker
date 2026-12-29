@@ -26,6 +26,7 @@ class CastV2Client {
 
   final _messages = StreamController<({String ns, Map<String, dynamic> json})>.broadcast();
   void Function(String status)? onPlayerStateChanged;
+  void Function(double positionSec, double durationSec)? onPositionUpdated;
   void Function()? onDisconnected;
 
   bool get isConnected => _socket != null;
@@ -184,6 +185,14 @@ class CastV2Client {
     });
   }
 
+  Future<void> getStatus() async {
+    if (_transportId == null) return;
+    _send(_defaultSender, _transportId!, _mediaNs, {
+      'type': 'GET_STATUS',
+      'requestId': _nextReqId(),
+    });
+  }
+
   Future<void> setVolume(double level) async {
     if (_socket == null) return;
     _send(_defaultSender, _platformReceiver, _receiverNs, {
@@ -299,6 +308,10 @@ class CastV2Client {
           _mediaSessionId = first['mediaSessionId'] as int? ?? _mediaSessionId;
           final ps = first['playerState']?.toString();
           if (ps != null) onPlayerStateChanged?.call(ps);
+          final pos = (first['currentTime'] as num?)?.toDouble() ?? 0;
+          final media = first['media'];
+          final dur = media is Map ? ((media['duration'] as num?)?.toDouble() ?? 0) : 0.0;
+          onPositionUpdated?.call(pos, dur);
         }
       }
       if (!_messages.isClosed) {

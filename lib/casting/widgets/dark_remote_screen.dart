@@ -181,7 +181,7 @@ class _DarkRemoteViewState extends State<DarkRemoteView> {
     final s = total % 60;
     final mm = m.toString().padLeft(2, '0');
     final ss = s.toString().padLeft(2, '0');
-    return h > 0 ? '$h:$mm:$ss' : '$m:$ss';
+    return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
   }
 
   @override
@@ -297,8 +297,22 @@ class _DarkRemoteViewState extends State<DarkRemoteView> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(_formatDuration(position), style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 11)),
-                      Text(_formatDuration(duration), style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 11)),
+                      Text(
+                        _formatDuration(position),
+                        style: const TextStyle(
+                          color: Color(0xFF9CA3AF),
+                          fontSize: 11,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        _formatDuration(duration),
+                        style: const TextStyle(
+                          color: Color(0xFF9CA3AF),
+                          fontSize: 11,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ],
                   ),
                 ),

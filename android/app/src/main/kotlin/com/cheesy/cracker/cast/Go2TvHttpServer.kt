@@ -305,6 +305,22 @@ class Go2TvHttpServer {
 
             val segments = rawPath.split('/').filter { it.isNotEmpty() }
 
+            // 0. Root short-code landing page: GET /
+            if ((method == "GET" || method == "HEAD") && segments.isEmpty()) {
+                val html = buildLandingHtml()
+                val bytes = html.toByteArray(StandardCharsets.UTF_8)
+                recordLog("$method / from $remoteIp -> 200 (${bytes.size} bytes)")
+                writeSimpleResponse(
+                    out,
+                    200,
+                    "text/html; charset=utf-8",
+                    bytes,
+                    headOnly = method == "HEAD",
+                    extraHeaders = mapOf("Cache-Control" to "no-store"),
+                )
+                return
+            }
+
             // 1. Health check: GET /ping
             if ((method == "GET" || method == "HEAD") && segments.size == 1 && segments[0] == "ping") {
                 val body = "pong".toByteArray(StandardCharsets.UTF_8)
@@ -881,4 +897,77 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
 </body>
 </html>"""
     }
+
+    private fun buildLandingHtml(): String = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cracker Receiver</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #000000; color: #f5f5f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    width: min(92vw, 380px);
+    background: #121212;
+    border: 1px solid #262626;
+    border-radius: 20px;
+    padding: 28px 24px;
+    text-align: center;
+  }
+  h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; }
+  p { margin: 0 0 20px; font-size: 13px; color: #9ca3af; }
+  input {
+    width: 100%;
+    padding: 14px 16px;
+    font-size: 24px;
+    letter-spacing: 6px;
+    text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #0a0a0a;
+    color: #ffffff;
+    border: 2px solid #333333;
+    border-radius: 12px;
+    outline: none;
+  }
+  input:focus { border-color: #4ade80; box-shadow: 0 0 0 3px rgba(74,222,128,0.25); }
+  button {
+    margin-top: 14px;
+    width: 100%;
+    padding: 13px 16px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #000000;
+    background: #4ade80;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    outline: none;
+  }
+  button:focus { box-shadow: 0 0 0 3px rgba(255,255,255,0.45); }
+</style>
+</head>
+<body>
+  <form class="card" onsubmit="return go();">
+    <h1>Cracker</h1>
+    <p>Enter the 6-digit code shown on your phone</p>
+    <input id="c" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autofocus autocomplete="off">
+    <button type="submit">Connect</button>
+  </form>
+  <script>
+    function go() {
+      var v = (document.getElementById('c').value || '').replace(/\D+/g, '').slice(0, 6);
+      if (v.length === 6) {
+        window.location.href = '/r/' + v;
+      }
+      return false;
+    }
+  </script>
+</body>
+</html>"""
 }

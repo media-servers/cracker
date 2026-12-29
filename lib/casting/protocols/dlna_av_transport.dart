@@ -149,6 +149,34 @@ class DlnaAvTransportClient {
     );
   }
 
+  Future<({double positionSec, double durationSec})?> getPositionInfo() async {
+    final url = _controlUrl;
+    if (url == null) return null;
+    final resp = await _sendSoap(
+      url: url,
+      namespace: _avTransportNs,
+      action: 'GetPositionInfo',
+      bodyXml: '<u:GetPositionInfo xmlns:u="$_avTransportNs">'
+          '<InstanceID>0</InstanceID>'
+          '</u:GetPositionInfo>',
+    );
+    final relMatch = RegExp(r'<RelTime>([^<]*)</RelTime>', caseSensitive: false).firstMatch(resp);
+    final durMatch = RegExp(r'<TrackDuration>([^<]*)</TrackDuration>', caseSensitive: false).firstMatch(resp);
+    final pos = _parseHms(relMatch?.group(1));
+    final dur = _parseHms(durMatch?.group(1));
+    return (positionSec: pos, durationSec: dur);
+  }
+
+  static double _parseHms(String? raw) {
+    if (raw == null || raw.isEmpty || raw.contains('NOT_IMPLEMENTED')) return 0;
+    final parts = raw.trim().split(':');
+    if (parts.length != 3) return 0;
+    final h = double.tryParse(parts[0]) ?? 0;
+    final m = double.tryParse(parts[1]) ?? 0;
+    final s = double.tryParse(parts[2].split('.').first) ?? 0;
+    return h * 3600 + m * 60 + s;
+  }
+
   Future<void> setVolume(double level) async {
     final url = _renderingControlUrl;
     if (url == null) return;

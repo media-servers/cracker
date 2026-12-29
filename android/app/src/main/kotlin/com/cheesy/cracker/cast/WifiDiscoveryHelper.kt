@@ -20,6 +20,7 @@ import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -115,6 +116,7 @@ class WifiDiscoveryHelper(context: Context) {
         }
         wifiNetwork = null
         wifiLinkProperties = null
+        unregisterHttpService()
         forceReleaseMulticastLock()
         executor.shutdownNow()
     }
@@ -445,6 +447,119 @@ class WifiDiscoveryHelper(context: Context) {
                 onComplete(discovered.values.toList())
             }
         }
+    }
+
+    @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
+    @Volatile private var registeredServiceName: String? = null
+    @Volatile private var registeredPort: Int = 0
+
+    fun registerHttpService(port: Int, browseMs: Long = 700): String? {
+        if (port <= 0) return null
+        if (registrationListener != null && registeredPort == port && !registeredServiceName.isNullOrBlank()) {
+            return registeredServiceName
+        }
+        unregisterHttpService()
+
+        val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
+        val takenNames = ConcurrentHashMap.newKeySet<String>()
+        val nameRegex = Regex("^cracker(?:-(\\d+))?$", RegexOption.IGNORE_CASE)
+
+        val browseListener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+            override fun onServiceFound(service: NsdServiceInfo) {
+                val raw = service.serviceName.trim()
+                if (nameRegex.matches(raw)) {
+                    takenNames.add(raw.lowercase(Locale.US))
+                }
+            }
+            override fun onServiceLost(service: NsdServiceInfo) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+        }
+
+        try {
+            acquireMulticastLock()
+            nsdManager.discoverServices("_http._tcp.", NsdManager.PROTOCOL_DNS_SD, browseListener)
+            Thread.sleep(browseMs.coerceIn(400, 1200))
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (e: Exception) {
+            Log.w(TAG, "mDNS pre-browse failed: ${e.message}")
+        } finally {
+            runCatching { nsdManager.stopServiceDiscovery(browseListener) }
+            releaseMulticastLock()
+        }
+
+        var candidate = "cracker"
+        if (takenNames.contains("cracker")) {
+            var idx = 2
+            while (takenNames.contains("cracker-$idx")) {
+                idx++
+            }
+            candidate = "cracker-$idx"
+        }
+
+        val latch = CountDownLatch(1)
+        var resolvedName: String? = null
+        val regListener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                val sanitized = serviceInfo.serviceName
+                    .trim()
+                    .lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9-]+"), "-")
+                    .trim('-')
+                resolvedName = sanitized.ifBlank { candidate }
+                Log.i(TAG, "mDNS _http._tcp. registered: requested='$candidate' resolved='$resolvedName' port=$port")
+                latch.countDown()
+            }
+
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "mDNS _http._tcp. registration failed: code=$errorCode")
+                latch.countDown()
+            }
+
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                Log.d(TAG, "mDNS _http._tcp. unregistered: '${serviceInfo.serviceName}'")
+            }
+
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "mDNS _http._tcp. unregistration failed: code=$errorCode")
+            }
+        }
+
+        val info = NsdServiceInfo().apply {
+            serviceName = candidate
+            serviceType = "_http._tcp."
+            this.port = port
+        }
+
+        try {
+            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, regListener)
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "mDNS registerService error: ${e.message}")
+            runCatching { nsdManager.unregisterService(regListener) }
+            return null
+        }
+
+        if (resolvedName != null) {
+            registrationListener = regListener
+            registeredServiceName = resolvedName
+            registeredPort = port
+        } else {
+            runCatching { nsdManager.unregisterService(regListener) }
+        }
+        return resolvedName
+    }
+
+    fun unregisterHttpService() {
+        val listener = registrationListener ?: return
+        registrationListener = null
+        registeredServiceName = null
+        registeredPort = 0
+        val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        runCatching { nsdManager.unregisterService(listener) }
     }
 
     private fun resolveWlanInterface(lp: LinkProperties?, wifiIp: String?): NetworkInterface? {

@@ -53,6 +53,7 @@ class Go2TvCastSheet extends ConsumerStatefulWidget {
 class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBindingObserver {
   bool _batteryBannerDismissed = false;
   String? _resolvedUpstream;
+  double? _pendingSeek;
 
   @override
   void initState() {
@@ -61,6 +62,10 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
     _resolvedUpstream = _resolveMediaUrl();
     Future.microtask(() async {
       final notifier = ref.read(castEngineProvider.notifier);
+      final runtimeSec = widget.item?.overview.runTime?.inSeconds.toDouble();
+      if (runtimeSec != null && runtimeSec > 0) {
+        notifier.setFallbackDuration(runtimeSec);
+      }
       notifier.checkBatteryOptimization();
       notifier.scanDevices();
       final url = _resolvedUpstream;
@@ -177,6 +182,16 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
     );
   }
 
+  String _formatDuration(double seconds) {
+    final total = seconds.isFinite && seconds > 0 ? seconds.round() : 0;
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    final mm = m.toString().padLeft(2, '0');
+    final ss = s.toString().padLeft(2, '0');
+    return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(castEngineProvider);
@@ -268,6 +283,26 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                             ),
                           ],
                         ),
+                        if (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  state.mdnsUrl!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontFamily: 'monospace',
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Copy mDNS URL',
+                                icon: const Icon(IconsaxPlusLinear.copy, size: 18),
+                                onPressed: () => _copy(state.mdnsUrl!, 'mDNS URL'),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 4),
                         Row(
                           children: [
@@ -312,6 +347,62 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                   ),
                 ),
               ),
+              if ((state.casting || state.browserConnected) && state.durationSec > 0) ...[
+                const SizedBox(height: 12),
+                Card(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Slider(
+                          value: (_pendingSeek ?? state.positionSec).clamp(0.0, state.durationSec),
+                          min: 0,
+                          max: state.durationSec,
+                          onChanged: (v) => setState(() => _pendingSeek = v),
+                          onChangeEnd: (v) {
+                            setState(() => _pendingSeek = null);
+                            notifier.seek(v);
+                          },
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '${_formatDuration((_pendingSeek ?? state.positionSec).clamp(0.0, state.durationSec))} / ${_formatDuration(state.durationSec)}',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Back 10s',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.replay_10_rounded, size: 20),
+                                    onPressed: () => notifier.skipBy(-10),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Forward 30s',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(Icons.forward_30_rounded, size: 20),
+                                    onPressed: () => notifier.skipBy(30),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
               Row(
                 children: [

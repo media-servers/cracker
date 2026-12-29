@@ -23,6 +23,7 @@ class CastEngineState {
     this.upstreamUrl,
     this.browserUrl,
     this.browserCode,
+    this.mdnsUrl,
     this.browserConnected = false,
     this.castingToBrowser = false,
     this.positionSec = 0,
@@ -59,6 +60,7 @@ class CastEngineState {
   final String? upstreamUrl;
   final String? browserUrl;
   final String? browserCode;
+  final String? mdnsUrl;
   final bool browserConnected;
   final bool castingToBrowser;
   final double positionSec;
@@ -95,6 +97,7 @@ class CastEngineState {
     String? upstreamUrl,
     String? browserUrl,
     String? browserCode,
+    String? mdnsUrl,
     bool? browserConnected,
     bool? castingToBrowser,
     double? positionSec,
@@ -132,6 +135,7 @@ class CastEngineState {
       upstreamUrl: clearUrls ? null : (upstreamUrl ?? this.upstreamUrl),
       browserUrl: clearUrls ? null : (browserUrl ?? this.browserUrl),
       browserCode: clearUrls ? null : (browserCode ?? this.browserCode),
+      mdnsUrl: clearUrls ? null : (mdnsUrl ?? this.mdnsUrl),
       browserConnected: browserConnected ?? this.browserConnected,
       castingToBrowser: castingToBrowser ?? this.castingToBrowser,
       positionSec: positionSec ?? this.positionSec,
@@ -167,7 +171,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     _castClient.onPlayerStateChanged = (ps) {
       if (mounted) state = state.copyWith(playerState: ps);
     };
+    _castClient.onPositionUpdated = (pos, dur) {
+      if (!mounted) return;
+      final resolvedDur = dur > 0 ? dur : (_fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec);
+      state = state.copyWith(
+        positionSec: pos >= 0 ? pos : state.positionSec,
+        durationSec: resolvedDur,
+      );
+    };
     _castClient.onDisconnected = () {
+      _stopPositionPolling();
       if (mounted) {
         state = state.copyWith(casting: false, clearCastState: true);
         unawaited(_stopForegroundService());
@@ -218,8 +231,58 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   final LocalMediaProxy _desktopFallbackProxy = LocalMediaProxy();
 
   String _activeTitle = 'Cracker Cast';
+  double _fallbackDurationSec = 0;
   bool? _lastBrowserPlaying;
   Timer? _torrentTimer;
+  Timer? _pollTimer;
+
+  void setFallbackDuration(double seconds) {
+    if (seconds > 0) {
+      _fallbackDurationSec = seconds;
+      if (mounted && state.durationSec <= 0) {
+        state = state.copyWith(durationSec: seconds);
+      }
+    }
+  }
+
+  void _startPositionPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+      if (!mounted || !state.casting || state.castingToBrowser) return;
+      try {
+        if (_dlnaClient.isConnected) {
+          final info = await _dlnaClient.getPositionInfo();
+          if (info != null && mounted) {
+            final dur = info.durationSec > 0
+                ? info.durationSec
+                : (_fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec);
+            state = state.copyWith(
+              positionSec: info.positionSec,
+              durationSec: dur,
+            );
+          }
+        } else if (_castClient.isConnected) {
+          await _castClient.getStatus();
+        } else if (_airPlayClient.isConnected) {
+          final scrub = await _airPlayClient.getScrub();
+          if (scrub != null && mounted) {
+            final dur = scrub.durationSec > 0
+                ? scrub.durationSec
+                : (_fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec);
+            state = state.copyWith(
+              positionSec: scrub.positionSec,
+              durationSec: dur,
+            );
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  void _stopPositionPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
 
   void _handleBrowserConnected(bool connected) {
     if (!mounted) return;
@@ -563,6 +626,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         final vttUrl = res['vttUrl'] as String?;
         final browserUrl = res['browserUrl'] as String?;
         final browserCode = res['browserCode'] as String?;
+        final mdnsUrl = res['mdnsUrl'] as String?;
         final contentType = (res['contentType'] as String?) ?? 'video/mp4';
         final boundIp = res['boundIp'] as String?;
         final boundPort = (res['boundPort'] as num?)?.toInt();
@@ -575,6 +639,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           upstreamUrl: trimmed,
           browserUrl: browserUrl,
           browserCode: browserCode,
+          mdnsUrl: mdnsUrl,
           contentType: contentType,
           boundIp: boundIp,
           boundPort: boundPort,
@@ -716,7 +781,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           castingToBrowser: false,
           playerState: 'PLAYING',
           positionSec: resumePositionSec,
+          durationSec: _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec,
         );
+        _startPositionPolling();
         unawaited(_startForegroundService(title: title, isPlaying: true));
         return true;
       } catch (e) {
@@ -741,7 +808,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           castingToBrowser: false,
           playerState: 'PLAYING',
           positionSec: resumePositionSec,
+          durationSec: _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec,
         );
+        _startPositionPolling();
         unawaited(_startForegroundService(title: title, isPlaying: true));
         return true;
       } catch (e) {
@@ -782,7 +851,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
             castingToBrowser: false,
             playerState: 'PLAYING',
             positionSec: resumePositionSec,
+            durationSec: _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec,
           );
+          _startPositionPolling();
           unawaited(_startForegroundService(title: title, isPlaying: true));
           return true;
         }
@@ -869,6 +940,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> disconnect() async {
+    _stopPositionPolling();
     if (state.castingToBrowser) {
       await _sendBrowserCmd('stop');
     }
@@ -1124,6 +1196,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   @override
   void dispose() {
+    _stopPositionPolling();
     _torrentTimer?.cancel();
     _dlnaClient.disconnect();
     _airPlayClient.disconnect();
