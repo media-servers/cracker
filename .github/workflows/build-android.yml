@@ -33,14 +33,20 @@ jobs:
           PUBSPEC_NAME="${PUBSPEC_VERSION%%+*}"
           PUBSPEC_BUILD="${PUBSPEC_VERSION##*+}"
           if [ "$PUBSPEC_BUILD" = "$PUBSPEC_VERSION" ] || [ -z "$PUBSPEC_BUILD" ]; then
-            PUBSPEC_BUILD=$(git rev-list --count HEAD)
+            PUBSPEC_BUILD=100
           fi
-          BUILD_NUMBER="${PUBSPEC_BUILD}"
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          OFFSET=$(( COMMIT_COUNT - 40 ))
+          if [ "$OFFSET" -lt 0 ]; then
+            OFFSET=0
+          fi
+          BUILD_NUMBER=$(( PUBSPEC_BUILD + OFFSET ))
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             BUILD_NAME="${GITHUB_REF_NAME#v}"
           else
-            BUILD_NAME="${PUBSPEC_NAME}"
+            IFS='.' read -r MAJ MIN PAT <<< "$PUBSPEC_NAME"
+            BUILD_NAME="${MAJ:-1}.${MIN:-0}.$(( ${PAT:-0} + OFFSET ))"
             TAG="v${BUILD_NAME}"
           fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"

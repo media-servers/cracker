@@ -83,13 +83,14 @@ jobs:
           CUR_VERSION=$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')
           CUR_NAME="${CUR_VERSION%%+*}"
           CUR_BUILD="${CUR_VERSION##*+}"
+          OFFSET=$(( $(git rev-list --count HEAD) + 1 - 40 ))
+          if [ "$OFFSET" -lt 0 ]; then
+            OFFSET=0
+          fi
           IFS='.' read -r MAJ MIN PAT <<< "$CUR_NAME"
-          NEXT_NAME="${MAJ:-1}.${MIN:-0}.$(( ${PAT:-0} + 1 ))"
-          NEXT_NUMBER=$(( ${CUR_BUILD:-100} + 1 ))
+          NEXT_NAME="${MAJ:-1}.${MIN:-0}.$(( ${PAT:-0} + OFFSET ))"
+          NEXT_NUMBER=$(( ${CUR_BUILD:-100} + OFFSET ))
           TODAY=$(date -u +%Y-%m-%d)
-
-          # Update version in pubspec.yaml
-          sed -i -E "s/^version:.*/version: ${NEXT_NAME}+${NEXT_NUMBER}/" pubspec.yaml
 
           # Extract upgraded package lines (e.g. "> pkg 1.2.3 (was 1.2.0)")
           CHANGED_LINES=$(grep -E '^> ' /tmp/upgrade_output.txt | sed 's/^> /- `/' | sed 's/ (was /` (was /' | head -n 40 || true)
