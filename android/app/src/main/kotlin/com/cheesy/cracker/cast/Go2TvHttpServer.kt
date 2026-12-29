@@ -187,18 +187,19 @@ class Go2TvHttpServer {
 
         val ip = boundIp ?: lanIp
         val port = boundPort
+        val portSuffix = if (port == 80) "" else ":$port"
         val ext = extensionForType(contentType)
-        val mediaUrl = "http://$ip:$port/$secret/media$ext?t=$tokenCounter"
+        val mediaUrl = "http://$ip$portSuffix/$secret/media$ext?t=$tokenCounter"
         val vttUrl = if (this.subtitleUpstreamUrl != null || this.subtitleText != null) {
-            "http://$ip:$port/$secret/sub.vtt?t=$tokenCounter"
+            "http://$ip$portSuffix/$secret/sub.vtt?t=$tokenCounter"
         } else null
         val srtUrl = if (this.subtitleUpstreamUrl != null || this.subtitleText != null) {
-            "http://$ip:$port/$secret/sub.srt?t=$tokenCounter"
+            "http://$ip$portSuffix/$secret/sub.srt?t=$tokenCounter"
         } else null
         val artUrl = if (this.artUpstreamUrl != null) {
-            "http://$ip:$port/$secret/art.jpg"
+            "http://$ip$portSuffix/$secret/art.jpg"
         } else null
-        val browserUrl = "http://$ip:$port/r/$browserCode"
+        val browserUrl = "http://$ip$portSuffix"
 
         recordLog("Ready: $mediaUrl (browser=$browserUrl, type=$contentType)")
 
@@ -226,7 +227,8 @@ class Go2TvHttpServer {
 
     private fun bindFirstFreePort(lanIp: String): Boolean {
         val bindAddr = runCatching { InetAddress.getByName(lanIp) }.getOrNull()
-        for (port in PORT_RANGE_START..PORT_RANGE_END) {
+        val candidatePorts = listOf(80) + (PORT_RANGE_START..PORT_RANGE_END).toList()
+        for (port in candidatePorts) {
             try {
                 val ss = ServerSocket()
                 ss.reuseAddress = true
@@ -239,11 +241,11 @@ class Go2TvHttpServer {
                 boundIp = bindAddr?.hostAddress ?: lanIp
                 boundPort = port
                 running.set(true)
-                recordLog("Listening on $boundIp:$boundPort (range $PORT_RANGE_START-$PORT_RANGE_END)")
+                recordLog("Listening on $boundIp:$boundPort")
                 clientPool.execute { acceptLoop(ss) }
                 return true
-            } catch (_: IOException) {
-                // Try next port in 3500..4499
+            } catch (_: Exception) {
+                // Port 80 may fail with EACCES/BindException on older kernels; fall back to 3500..4499
             }
         }
         return false
@@ -305,11 +307,21 @@ class Go2TvHttpServer {
 
             val segments = rawPath.split('/').filter { it.isNotEmpty() }
 
-            // 0. Root short-code landing page: GET /
-            if ((method == "GET" || method == "HEAD") && segments.isEmpty()) {
-                val html = buildLandingHtml()
+            // 0. Root & /r/<code> LAN Browser Receiver (no 6-digit code gate)
+            if ((method == "GET" || method == "HEAD") &&
+                (segments.isEmpty() || (segments.size == 2 && segments[0] == "r"))
+            ) {
+                val hasStream = !upstreamUrl.isNullOrBlank() && secret.isNotEmpty()
+                val html = if (hasStream) {
+                    val hasSub = subtitleUpstreamUrl != null || subtitleText != null
+                    val mediaPath = "/$secret/media${extensionForType(contentType)}?t=$tokenCounter"
+                    val subPath = if (hasSub) "/$secret/sub.vtt?t=$tokenCounter" else ""
+                    buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)
+                } else {
+                    buildNoActiveCastHtml()
+                }
                 val bytes = html.toByteArray(StandardCharsets.UTF_8)
-                recordLog("$method / from $remoteIp -> 200 (${bytes.size} bytes)")
+                recordLog("$method $rawPath from $remoteIp -> 200 (${bytes.size} bytes)")
                 writeSimpleResponse(
                     out,
                     200,
@@ -329,34 +341,10 @@ class Go2TvHttpServer {
                 return
             }
 
-            // 2. LAN Browser Receiver: GET /r/<code>
-            if ((method == "GET" || method == "HEAD") &&
-                segments.size == 2 &&
-                segments[0] == "r" &&
-                browserCode.isNotEmpty() &&
-                segments[1] == browserCode
-            ) {
-                val hasSub = subtitleUpstreamUrl != null || subtitleText != null
-                val mediaPath = "/$secret/media${extensionForType(contentType)}?t=$tokenCounter"
-                val subPath = if (hasSub) "/$secret/sub.vtt?t=$tokenCounter" else ""
-                val html = buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)
-                val bytes = html.toByteArray(StandardCharsets.UTF_8)
-                recordLog("$method $rawPath from $remoteIp -> 200 (${bytes.size} bytes)")
-                writeSimpleResponse(
-                    out,
-                    200,
-                    "text/html; charset=utf-8",
-                    bytes,
-                    headOnly = method == "HEAD",
-                    extraHeaders = mapOf("Cache-Control" to "no-store"),
-                )
-                return
-            }
-
-            // 3. WebSocket remote sync: GET /ws?code=<code>
+            // 2. WebSocket remote sync: GET /ws
             if (segments.size == 1 && segments[0] == "ws") {
                 val codeParam = parseQueryParam(query, "code") ?: ""
-                if (browserCode.isEmpty() || codeParam != browserCode) {
+                if (codeParam.isNotEmpty() && browserCode.isNotEmpty() && codeParam != browserCode) {
                     recordLog("$method /ws from $remoteIp -> 403 (bad code)")
                     writeSimpleResponse(out, 403, "text/plain", "Forbidden".toByteArray())
                     return
@@ -898,76 +886,29 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
 </html>"""
     }
 
-    private fun buildLandingHtml(): String = """<!DOCTYPE html>
+    private fun buildNoActiveCastHtml(): String = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cracker Receiver</title>
 <style>
-  * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; height: 100%;
-    background: #000000; color: #f5f5f5;
+    background: #000000; color: #9ca3af;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     display: flex; align-items: center; justify-content: center;
-  }
-  .card {
-    width: min(92vw, 380px);
-    background: #121212;
-    border: 1px solid #262626;
-    border-radius: 20px;
-    padding: 28px 24px;
     text-align: center;
   }
-  h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; }
-  p { margin: 0 0 20px; font-size: 13px; color: #9ca3af; }
-  input {
-    width: 100%;
-    padding: 14px 16px;
-    font-size: 24px;
-    letter-spacing: 6px;
-    text-align: center;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: #0a0a0a;
-    color: #ffffff;
-    border: 2px solid #333333;
-    border-radius: 12px;
-    outline: none;
-  }
-  input:focus { border-color: #4ade80; box-shadow: 0 0 0 3px rgba(74,222,128,0.25); }
-  button {
-    margin-top: 14px;
-    width: 100%;
-    padding: 13px 16px;
-    font-size: 15px;
-    font-weight: 600;
-    color: #000000;
-    background: #4ade80;
-    border: none;
-    border-radius: 999px;
-    cursor: pointer;
-    outline: none;
-  }
-  button:focus { box-shadow: 0 0 0 3px rgba(255,255,255,0.45); }
+  h1 { margin: 0 0 8px; color: #ffffff; font-size: 20px; }
+  p { margin: 0; font-size: 14px; }
 </style>
 </head>
 <body>
-  <form class="card" onsubmit="return go();">
+  <div>
     <h1>Cracker</h1>
-    <p>Enter the 6-digit code shown on your phone</p>
-    <input id="c" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autofocus autocomplete="off">
-    <button type="submit">Connect</button>
-  </form>
-  <script>
-    function go() {
-      var v = (document.getElementById('c').value || '').replace(/\D+/g, '').slice(0, 6);
-      if (v.length === 6) {
-        window.location.href = '/r/' + v;
-      }
-      return false;
-    }
-  </script>
+    <p>No active cast</p>
+  </div>
 </body>
 </html>"""
 }

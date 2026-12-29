@@ -158,8 +158,9 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     null
                                 }
                                 info["mdnsName"] = mdnsName
+                                val portSuffix = if (boundPort == 80) "" else ":$boundPort"
                                 info["mdnsUrl"] = if (!mdnsName.isNullOrBlank() && boundPort > 0) {
-                                    "http://$mdnsName.local:$boundPort"
+                                    "http://$mdnsName.local$portSuffix"
                                 } else {
                                     null
                                 }

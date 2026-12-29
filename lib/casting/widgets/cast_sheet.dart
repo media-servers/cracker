@@ -267,68 +267,46 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                         ],
                       ),
                       const SizedBox(height: 8),
-                      if (state.browserUrl != null && state.browserCode != null) ...[
-                        Row(
-                          children: [
-                            Expanded(
-                              child: SelectableText(
-                                state.browserUrl!,
-                                style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Copy browser URL',
-                              icon: const Icon(IconsaxPlusLinear.copy, size: 18),
-                              onPressed: () => _copy(state.browserUrl!, 'Browser URL'),
-                            ),
-                          ],
-                        ),
-                        if (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty) ...[
+                      if (state.browserUrl != null || (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)) ...[
+                        if (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)
                           Row(
                             children: [
                               Expanded(
                                 child: SelectableText(
                                   state.mdnsUrl!,
-                                  style: theme.textTheme.bodySmall?.copyWith(
+                                  style: theme.textTheme.titleSmall?.copyWith(
                                     fontFamily: 'monospace',
+                                    fontWeight: FontWeight.w700,
                                     color: theme.colorScheme.primary,
                                   ),
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Copy mDNS URL',
+                                tooltip: 'Copy URL',
                                 icon: const Icon(IconsaxPlusLinear.copy, size: 18),
-                                onPressed: () => _copy(state.mdnsUrl!, 'mDNS URL'),
+                                onPressed: () => _copy(state.mdnsUrl!, 'Relay URL'),
                               ),
                             ],
                           ),
-                        ],
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primaryContainer,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                'Code: ${state.browserCode!}',
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  fontFamily: 'monospace',
-                                  fontWeight: FontWeight.w700,
-                                  color: theme.colorScheme.onPrimaryContainer,
+                        if (state.browserUrl != null)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  state.browserUrl!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontFamily: 'monospace',
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            TextButton.icon(
-                              onPressed: () => _copy(state.browserCode!, '6-digit code'),
-                              icon: const Icon(IconsaxPlusLinear.copy, size: 16),
-                              label: const Text('Copy code'),
-                            ),
-                          ],
-                        ),
+                              IconButton(
+                                tooltip: 'Copy fallback IP URL',
+                                icon: const Icon(IconsaxPlusLinear.copy, size: 18),
+                                onPressed: () => _copy(state.browserUrl!, 'Fallback URL'),
+                              ),
+                            ],
+                          ),
                       ] else ...[
                         Text(
                           'Open on any laptop or TV browser on the same Wi-Fi.',
