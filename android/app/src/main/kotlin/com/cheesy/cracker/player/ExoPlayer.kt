@@ -282,8 +282,6 @@ internal fun ExoPlayer(
 
     @Composable
     fun createPlayer(showControls: Boolean) {
-        var showPhoneControlsOnExternal by remember(isPresentingExternally) { mutableStateOf(false) }
-
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 modifier = Modifier
@@ -349,7 +347,7 @@ internal fun ExoPlayer(
 
             if (isPresentingExternally) {
                 val showBanner by (videoActivity?.showExternalBanner?.collectAsState()
-                    ?: remember { mutableStateOf(true) })
+                    ?: remember { mutableStateOf(false) })
                 val statusText by (videoActivity?.surfaceStatus?.collectAsState()
                     ?: remember { mutableStateOf("Waiting for surface") })
 
@@ -357,26 +355,13 @@ internal fun ExoPlayer(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
-                        .pointerInput(isPresentingExternally) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.changes.any { it.pressed && !it.previousPressed }) {
-                                        videoActivity?.showExternalBannerTemporarily()
-                                    }
-                                }
-                            }
-                        }
                         .padding(24.dp),
                 ) {
                     AnimatedVisibility(
                         visible = showBanner,
                         enter = fadeIn(animationSpec = tween(200)),
                         exit = fadeOut(animationSpec = tween(400)),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .displayCutoutPadding()
-                            .padding(top = 24.dp),
+                        modifier = Modifier.align(Alignment.Center),
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -416,69 +401,9 @@ internal fun ExoPlayer(
                 }
             }
 
-            val effectiveShowControls = if (isPresentingExternally) {
-                showControls && showPhoneControlsOnExternal
-            } else {
-                showControls
-            }
-            if (effectiveShowControls) {
+            if (showControls) {
                 CompositionLocalProvider(LocalPlayer provides exoPlayer) {
                     controls(exoPlayer)
-                }
-            }
-
-            if (isPresentingExternally) {
-                Surface(
-                    modifier = Modifier.align(Alignment.Center),
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.58f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                ) {
-                    IconButton(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .semantics {
-                                contentDescription = if (showPhoneControlsOnExternal) {
-                                    "Hide controls"
-                                } else {
-                                    "Show controls"
-                                }
-                            },
-                        onClick = { showPhoneControlsOnExternal = !showPhoneControlsOnExternal },
-                    ) {
-                        val iconTint = Color.White.copy(alpha = 0.92f)
-                        Canvas(modifier = Modifier.size(26.dp)) {
-                            val w = size.width
-                            val h = size.height
-                            val strokePx = 2.2.dp.toPx()
-                            val eyePath = Path().apply {
-                                moveTo(w * 0.08f, h * 0.5f)
-                                quadraticBezierTo(w * 0.5f, h * 0.14f, w * 0.92f, h * 0.5f)
-                                quadraticBezierTo(w * 0.5f, h * 0.86f, w * 0.08f, h * 0.5f)
-                                close()
-                            }
-                            drawPath(
-                                path = eyePath,
-                                color = iconTint,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                            )
-                            drawCircle(
-                                color = iconTint,
-                                radius = w * 0.14f,
-                                center = Offset(w * 0.5f, h * 0.5f),
-                                style = Stroke(width = strokePx),
-                            )
-                            if (showPhoneControlsOnExternal) {
-                                drawLine(
-                                    color = iconTint,
-                                    start = Offset(w * 0.16f, h * 0.84f),
-                                    end = Offset(w * 0.84f, h * 0.16f),
-                                    strokeWidth = strokePx,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }

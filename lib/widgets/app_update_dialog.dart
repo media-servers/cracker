@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -17,9 +18,6 @@ enum _UpdatePhase {
   error,
 }
 
-/// Shows the Material 3 Expressive in-app auto-updater dialog.
-/// If [initialRelease] is provided, skips the checking phase and shows the
-/// update immediately.
 Future<void> showAppUpdateDialog(
   BuildContext context, {
   AppUpdateRelease? initialRelease,
@@ -48,11 +46,24 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
   AppDownloadProgress _progress = const AppDownloadProgress(bytesReceived: 0, totalBytes: 0, bytesPerSecond: 0);
   String? _errorMessage;
   bool _waitingForInstallPermission = false;
+  StreamSubscription<({bool success, String? message})>? _installSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _installSub = _updater.onInstallResult.listen((res) {
+      if (!mounted) return;
+      if (res.success) {
+        Navigator.of(context).pop();
+      } else {
+        setState(() {
+          _errorMessage = res.message ?? 'Installation failed.';
+          _phase = _UpdatePhase.error;
+        });
+      }
+    });
+
     if (widget.initialRelease != null) {
       _release = widget.initialRelease;
       _phase = widget.initialRelease!.isNewer ? _UpdatePhase.available : _UpdatePhase.upToDate;
@@ -70,6 +81,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
 
   @override
   void dispose() {
+    _installSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -154,21 +166,12 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
       );
       if (!mounted) return;
       setState(() => _phase = _UpdatePhase.installing);
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      final launched = await _updater.installApk(file.path);
-      if (!mounted) return;
-      if (launched) {
-        Navigator.of(context).pop();
-      } else {
-        setState(() {
-          _errorMessage = 'Could not open Android package installer.';
-          _phase = _UpdatePhase.error;
-        });
-      }
+      await _updater.installApk(file.path);
     } catch (e) {
+      await _updater.cleanupStaleApks();
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Download failed: $e';
+        _errorMessage = '$e';
         _phase = _UpdatePhase.error;
       });
     }
@@ -221,10 +224,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
           children: [
             Row(
               children: [
-                Icon(Icons.system_update_rounded, color: cs.primary, size: 28),
-                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
+                  child: Icon(Icons.system_update_rounded, color: cs.onPrimaryContainer, size: 22),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text('Update Available', style: theme.textTheme.titleLarge),
+                  child: Text('Update available', style: theme.textTheme.titleLarge),
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -233,7 +240,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    'v${rel.version}',
+                    'v${rel.currentVersion} → v${rel.version}',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: cs.onPrimaryContainer,
                       fontWeight: FontWeight.w700,
@@ -243,14 +250,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
               ],
             ),
             if (rel.changelog.isNotEmpty) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 200),
                 child: Container(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: cs.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(24),
                   ),
                   child: SingleChildScrollView(
                     child: MarkdownWidget(data: rel.changelog, shrinkWrap: true),
@@ -270,7 +277,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                 FilledButton.icon(
                   onPressed: _onUpdateNow,
                   icon: const Icon(Icons.download_rounded, size: 18),
-                  label: const Text('Update Now'),
+                  label: const Text('Update now'),
                 ),
               ],
             ),
@@ -292,13 +299,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text('Allow Cracker to install updates', style: theme.textTheme.titleMedium),
+                  child: Text('Allow app installs', style: theme.textTheme.titleMedium),
                 ),
               ],
             ),
             const SizedBox(height: 10),
             Text(
-              'Android requires permission to install APK updates directly. Enable “Allow from this source” and return to Cracker.',
+              'Grant Cracker permission to install updates silently in the background.',
               style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
             const SizedBox(height: 18),
@@ -315,7 +322,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                 const SizedBox(width: 8),
                 FilledButton(
                   onPressed: () => _updater.openInstallUnknownAppsSettings(),
-                  child: const Text('Open Settings'),
+                  child: const Text('Allow installs'),
                 ),
               ],
             ),
@@ -326,18 +333,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
         final pct = (_progress.fraction * 100).round();
         final recv = _formatMb(_progress.bytesReceived);
         final tot = _progress.totalBytes > 0 ? _formatMb(_progress.totalBytes) : '?';
-        final eta = _progress.etaSeconds;
-        final speedMb = (_progress.bytesPerSecond / (1024 * 1024)).toStringAsFixed(1);
-        final readout = eta != null
-            ? '$recv / $tot MB ($pct%) • $speedMb MB/s • ${eta}s left'
-            : '$recv / $tot MB ($pct%)';
+        final readout = '$recv / $tot MB · $pct%';
 
         return Column(
           key: const ValueKey('downloading'),
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Downloading Cracker v${_release?.version ?? ''}', style: theme.textTheme.titleMedium),
+            Text('Downloading v${_release?.version ?? ''}', style: theme.textTheme.titleMedium),
             const SizedBox(height: 16),
             ExpressiveWavyLinearProgress(value: _progress.fraction),
             const SizedBox(height: 12),
@@ -358,7 +361,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
           children: [
             const ExpressiveMorphingLoader(size: 56),
             const SizedBox(height: 16),
-            Text('Opening installer...', style: theme.textTheme.titleMedium),
+            Text('Installing update...', style: theme.textTheme.titleMedium),
           ],
         );
 
@@ -372,7 +375,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
               children: [
                 Icon(Icons.error_outline_rounded, color: cs.error, size: 28),
                 const SizedBox(width: 10),
-                Expanded(child: Text('Update Failed', style: theme.textTheme.titleMedium)),
+                Expanded(child: Text('Update failed', style: theme.textTheme.titleMedium)),
               ],
             ),
             const SizedBox(height: 10),

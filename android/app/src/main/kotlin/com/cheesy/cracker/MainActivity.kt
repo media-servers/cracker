@@ -279,10 +279,19 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             }
         }
 
-        MethodChannel(
+        val updaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.cheesy.cracker/app_updater"
-        ).setMethodCallHandler { call, result ->
+        )
+        com.cheesy.cracker.updater.UpdateInstallReceiver.installResultListener = { success, message ->
+            runOnUiThread {
+                updaterChannel.invokeMethod(
+                    "onInstallResult",
+                    mapOf("success" to success, "message" to message)
+                )
+            }
+        }
+        updaterChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "canRequestPackageInstalls" -> {
                     val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -326,26 +335,63 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                         result.error("INVALID_PATH", "APK file path is empty", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val file = File(filePath)
-                        if (!file.exists()) {
-                            result.error("FILE_MISSING", "Downloaded APK not found at $filePath", null)
-                            return@setMethodCallHandler
+                    go2TvExecutor.execute {
+                        var session: android.content.pm.PackageInstaller.Session? = null
+                        try {
+                            val file = File(filePath)
+                            if (!file.exists()) {
+                                runOnUiThread {
+                                    result.error("FILE_MISSING", "Downloaded APK not found at $filePath", null)
+                                }
+                                return@execute
+                            }
+                            val installer = packageManager.packageInstaller
+                            val params = android.content.pm.PackageInstaller.SessionParams(
+                                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+                            ).apply {
+                                setAppPackageName(packageName)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    setRequireUserAction(
+                                        android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                                    )
+                                }
+                            }
+                            val sessionId = installer.createSession(params)
+                            session = installer.openSession(sessionId)
+                            val sizeBytes = file.length()
+                            file.inputStream().use { input ->
+                                session.openWrite("cracker_update", 0, sizeBytes).use { output ->
+                                    input.copyTo(output, bufferSize = 64 * 1024)
+                                    session.fsync(output)
+                                }
+                            }
+                            val commitIntent = Intent(
+                                this,
+                                com.cheesy.cracker.updater.UpdateInstallReceiver::class.java
+                            ).apply {
+                                action = com.cheesy.cracker.updater.UpdateInstallReceiver.ACTION_INSTALL_COMMIT
+                            }
+                            val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    android.app.PendingIntent.FLAG_MUTABLE
+                                } else {
+                                    0
+                                }
+                            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                                this,
+                                sessionId,
+                                commitIntent,
+                                flags
+                            )
+                            session.commit(pendingIntent.intentSender)
+                            runOnUiThread { result.success(true) }
+                        } catch (e: Exception) {
+                            runCatching { session?.abandon() }
+                            com.cheesy.cracker.updater.UpdateInstallReceiver.cleanupCachedApks(applicationContext)
+                            runOnUiThread {
+                                result.error("INSTALL_FAILED", e.message ?: "Failed to commit install session", null)
+                            }
                         }
-                        val contentUri = FileProvider.getUriForFile(
-                            this,
-                            "$packageName.fileprovider",
-                            file
-                        )
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(contentUri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(intent)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("INSTALL_FAILED", e.message ?: "Failed to launch APK installer", null)
                     }
                 }
 
@@ -417,6 +463,16 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             VideoPlayerObject.implementation.player?.release()
             callback?.invoke(Result.success(startResult))
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.cheesy.cracker.updater.UpdateInstallReceiver.isAppResumed = true
+    }
+
+    override fun onPause() {
+        com.cheesy.cracker.updater.UpdateInstallReceiver.isAppResumed = false
+        super.onPause()
     }
 
     override fun onDestroy() {

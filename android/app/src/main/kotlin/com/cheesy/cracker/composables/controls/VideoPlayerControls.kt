@@ -66,6 +66,7 @@ import io.github.rabehx.iconsax.filled.Subtitle
 import io.github.rabehx.iconsax.outline.CloseSquare
 import io.github.rabehx.iconsax.outline.Refresh
 import kotlinx.coroutines.delay
+import com.cheesy.cracker.VideoPlayerActivity
 import com.cheesy.cracker.composables.dialogs.AudioPicker
 import com.cheesy.cracker.composables.dialogs.ChapterSelectionSheet
 import com.cheesy.cracker.composables.dialogs.PlaybackSpeedPicker
@@ -105,6 +106,10 @@ fun CustomVideoControls(
     val controlsPadding = 32.dp
 
     ImmersiveSystemBars(isImmersive = !showControls)
+
+    LaunchedEffect(showControls) {
+        (activity as? VideoPlayerActivity)?.setExternalBannerVisible(showControls)
+    }
 
     val bottomControlFocusRequester = remember { FocusRequester() }
 

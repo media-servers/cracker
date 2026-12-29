@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 class AppUpdateRelease {
   const AppUpdateRelease({
     required this.version,
+    required this.currentVersion,
     required this.tagName,
     required this.changelog,
     required this.htmlUrl,
@@ -22,6 +23,7 @@ class AppUpdateRelease {
   });
 
   final String version;
+  final String currentVersion;
   final String tagName;
   final String changelog;
   final String htmlUrl;
@@ -53,12 +55,26 @@ class AppDownloadProgress {
 }
 
 class AppUpdaterService {
-  AppUpdaterService._();
+  AppUpdaterService._() {
+    if (!kIsWeb && Platform.isAndroid) {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onInstallResult' && call.arguments is Map) {
+          final args = call.arguments as Map;
+          final success = args['success'] == true;
+          final message = args['message'] as String?;
+          _installResults.add((success: success, message: message));
+        }
+      });
+    }
+  }
   static final AppUpdaterService instance = AppUpdaterService._();
 
   static const MethodChannel _channel = MethodChannel('com.cheesy.cracker/app_updater');
   static const String latestReleaseApi =
       'https://api.github.com/repos/media-servers/cracker/releases/latest';
+
+  final _installResults = StreamController<({bool success, String? message})>.broadcast();
+  Stream<({bool success, String? message})> get onInstallResult => _installResults.stream;
 
   Future<bool> canRequestPackageInstalls() async {
     if (!Platform.isAndroid) return false;
@@ -91,7 +107,7 @@ class AppUpdaterService {
       final updatesDir = Directory(p.join(cacheDir.path, 'updates'));
       if (await updatesDir.exists()) {
         await for (final entity in updatesDir.list()) {
-          if (entity is File && entity.path.endsWith('.apk')) {
+          if (entity is File && (entity.path.endsWith('.apk') || entity.path.endsWith('.part'))) {
             await entity.delete();
           }
         }
@@ -131,6 +147,7 @@ class AppUpdaterService {
 
     return AppUpdateRelease(
       version: remoteVersion,
+      currentVersion: currentVersion,
       tagName: rawTag,
       changelog: (json['body'] as String? ?? '').trim(),
       htmlUrl: (json['html_url'] as String? ?? '').isNotEmpty

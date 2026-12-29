@@ -162,6 +162,11 @@ class VideoPlayerActivity : ComponentActivity() {
         }
     }
 
+    fun setExternalBannerVisible(visible: Boolean) {
+        mainHandler.removeCallbacks(bannerHideRunnable)
+        _showExternalBanner.value = visible
+    }
+
     fun showExternalBannerTemporarily() {
         mainHandler.removeCallbacks(bannerHideRunnable)
         _showExternalBanner.value = true
