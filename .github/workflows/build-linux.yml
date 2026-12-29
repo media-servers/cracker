@@ -28,12 +28,18 @@ jobs:
           else
             FLUTTER_VERSION="stable"
           fi
-          BUILD_NUMBER=$(git rev-list --count HEAD)
+          PUBSPEC_VERSION=$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')
+          PUBSPEC_NAME="${PUBSPEC_VERSION%%+*}"
+          PUBSPEC_BUILD="${PUBSPEC_VERSION##*+}"
+          if [ "$PUBSPEC_BUILD" = "$PUBSPEC_VERSION" ] || [ -z "$PUBSPEC_BUILD" ]; then
+            PUBSPEC_BUILD=$(git rev-list --count HEAD)
+          fi
+          BUILD_NUMBER="${PUBSPEC_BUILD}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             BUILD_NAME="${GITHUB_REF_NAME#v}"
           else
-            BUILD_NAME="0.14.${BUILD_NUMBER}"
+            BUILD_NAME="${PUBSPEC_NAME}"
             TAG="v${BUILD_NAME}"
           fi
           echo "FLUTTER_VERSION=${FLUTTER_VERSION}" >> "$GITHUB_ENV"
@@ -168,7 +174,7 @@ jobs:
         run: |
           TAG="${RELEASE_TAG}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Cracker ${TAG}" --notes "Automated Cracker multi-platform release." || true
+            gh release create "$TAG" --title "v${BUILD_NAME}" --generate-notes || true
           fi
           gh release upload "$TAG" \
             cracker-linux-x64.deb \

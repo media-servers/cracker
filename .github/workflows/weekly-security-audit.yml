@@ -80,8 +80,12 @@ jobs:
             exit 0
           fi
 
-          NEXT_NUMBER=$(( $(git rev-list --count HEAD) + 1 ))
-          NEXT_NAME="0.14.${NEXT_NUMBER}"
+          CUR_VERSION=$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')
+          CUR_NAME="${CUR_VERSION%%+*}"
+          CUR_BUILD="${CUR_VERSION##*+}"
+          IFS='.' read -r MAJ MIN PAT <<< "$CUR_NAME"
+          NEXT_NAME="${MAJ:-1}.${MIN:-0}.$(( ${PAT:-0} + 1 ))"
+          NEXT_NUMBER=$(( ${CUR_BUILD:-100} + 1 ))
           TODAY=$(date -u +%Y-%m-%d)
 
           # Update version in pubspec.yaml
