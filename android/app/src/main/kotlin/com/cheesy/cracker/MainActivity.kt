@@ -13,6 +13,7 @@ import VideoPlayerListenerCallback
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.net.Uri
@@ -21,6 +22,7 @@ import android.provider.Settings
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -41,9 +43,35 @@ class WallpaperFileProvider : FileProvider()
 class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private lateinit var videoPlayerLauncher: ActivityResultLauncher<Intent>
     private var videoPlayerCallback: ((Result<StartResult>) -> Unit)? = null
+    private lateinit var localNetworkPermissionLauncher: ActivityResultLauncher<String>
+    private val pendingLocalNetworkCallbacks = mutableListOf<(Boolean) -> Unit>()
+    private var requestingLocalNetworkPermission = false
     private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
     private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer()
     private val go2TvExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun ensureLocalNetworkPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 37) {
+            onResult(true)
+            return
+        }
+        val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+            onResult(true)
+            return
+        }
+        runOnUiThread {
+            if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+                onResult(true)
+                return@runOnUiThread
+            }
+            pendingLocalNetworkCallbacks.add(onResult)
+            if (!requestingLocalNetworkPermission) {
+                requestingLocalNetworkPermission = true
+                localNetworkPermissionLauncher.launch(permission)
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -88,8 +116,14 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 "scanSsdpOnWifi" -> {
                     val targets = call.argument<List<String>>("targets") ?: emptyList()
                     val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
-                    wifiDiscoveryHelper.scanSsdpOnWifi(targets, timeoutMs) { responses ->
-                        runOnUiThread { result.success(responses) }
+                    ensureLocalNetworkPermission { granted ->
+                        if (!granted) {
+                            runOnUiThread { result.success(emptyList<Map<String, Any?>>()) }
+                            return@ensureLocalNetworkPermission
+                        }
+                        wifiDiscoveryHelper.scanSsdpOnWifi(targets, timeoutMs) { responses ->
+                            runOnUiThread { result.success(responses) }
+                        }
                     }
                 }
 
@@ -228,8 +262,14 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 "scanNsdOnWifi" -> {
                     val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
                     val serviceType = call.argument<String>("serviceType") ?: "_googlecast._tcp."
-                    wifiDiscoveryHelper.scanNsdOnWifi(timeoutMs, serviceType) { devices ->
-                        runOnUiThread { result.success(devices) }
+                    ensureLocalNetworkPermission { granted ->
+                        if (!granted) {
+                            runOnUiThread { result.success(emptyList<Map<String, Any?>>()) }
+                            return@ensureLocalNetworkPermission
+                        }
+                        wifiDiscoveryHelper.scanNsdOnWifi(timeoutMs, serviceType) { devices ->
+                            runOnUiThread { result.success(devices) }
+                        }
                     }
                 }
 
@@ -484,6 +524,15 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 override fun getAndroidSdkInt(): Long = Build.VERSION.SDK_INT.toLong()
             }
         )
+
+        localNetworkPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            requestingLocalNetworkPermission = false
+            val callbacks = pendingLocalNetworkCallbacks.toList()
+            pendingLocalNetworkCallbacks.clear()
+            callbacks.forEach { it(granted) }
+        }
 
         videoPlayerLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
