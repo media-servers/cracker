@@ -143,41 +143,124 @@ class AppUpdaterService {
     if (remoteVersion.isEmpty) return null;
 
     final assets = (json['assets'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-    final apkAsset = _selectApkAsset(assets);
+    final matchedAsset = selectPlatformAsset(assets);
+    final rawBody = (json['body'] as String? ?? '').trim();
 
     return AppUpdateRelease(
       version: remoteVersion,
       currentVersion: currentVersion,
       tagName: rawTag,
-      changelog: (json['body'] as String? ?? '').trim(),
+      changelog: parseChangelogOnly(rawBody),
       htmlUrl: (json['html_url'] as String? ?? '').isNotEmpty
           ? json['html_url'] as String
           : 'https://github.com/media-servers/cracker/releases/latest',
-      apkUrl: apkAsset?['browser_download_url'] as String?,
-      apkName: apkAsset?['name'] as String?,
-      apkSizeBytes: (apkAsset?['size'] as num?)?.toInt(),
+      apkUrl: matchedAsset?['browser_download_url'] as String?,
+      apkName: matchedAsset?['name'] as String?,
+      apkSizeBytes: (matchedAsset?['size'] as num?)?.toInt(),
       isNewer: isRemoteNewer(remoteVersion, currentVersion),
     );
   }
 
-  Map<String, dynamic>? _selectApkAsset(List<Map<String, dynamic>> assets) {
-    final apks = assets.where((a) {
-      final name = (a['name'] as String? ?? '').toLowerCase();
-      return name.endsWith('.apk');
-    }).toList();
-    if (apks.isEmpty) return null;
+  /// Strips GitHub Release boilerplate (HTML comments, badges, checksums tables,
+  /// Full Changelog compare links, and download/docker sections) so only the
+  /// changelog notes remain.
+  static String parseChangelogOnly(String rawBody) {
+    if (rawBody.trim().isEmpty) return '';
+    var text = rawBody
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
+        .replaceAll(RegExp(r'\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)'), '')
+        .replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), '')
+        .replaceAll(
+          RegExp(
+            r'^#{1,3}\s*(?:Checksums|SHA-?256|Assets|Downloads|Docker|Self-Hosting|Verification|Installation)\b[\s\S]*?(?=^#{1,3}\s|\Z)',
+            multiLine: true,
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'^\*\*Full Changelog\*\*:.*$', multiLine: true, caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(r'^Full Changelog:.*$', multiLine: true, caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+    return text;
+  }
 
-    for (final a in apks) {
+  /// Selects strictly the matching binary asset for the running OS/arch,
+  /// ignoring checksums, signatures, and other platform packages.
+  static Map<String, dynamic>? selectPlatformAsset(List<Map<String, dynamic>> assets) {
+    final valid = assets.where((a) {
       final name = (a['name'] as String? ?? '').toLowerCase();
-      if (name.contains('arm64-v8a') || name.contains('arm64')) {
-        return a;
-      }
+      return name.isNotEmpty &&
+          !name.endsWith('.sha256') &&
+          !name.endsWith('.sha512') &&
+          !name.endsWith('.sig') &&
+          !name.endsWith('.asc') &&
+          !name.endsWith('.blockmap') &&
+          !name.endsWith('.zsync');
+    }).toList();
+    if (valid.isEmpty) return null;
+
+    if (Platform.isAndroid) {
+      final apks = valid.where((a) => (a['name'] as String).toLowerCase().endsWith('.apk')).toList();
+      if (apks.isEmpty) return null;
+      return apks.firstWhere(
+        (a) {
+          final n = (a['name'] as String).toLowerCase();
+          return n.contains('arm64-v8a') || n.contains('arm64');
+        },
+        orElse: () => apks.firstWhere(
+          (a) => (a['name'] as String).toLowerCase().contains('universal'),
+          orElse: () => apks.first,
+        ),
+      );
     }
-    for (final a in apks) {
-      final name = (a['name'] as String? ?? '').toLowerCase();
-      if (name.contains('universal')) return a;
+
+    if (Platform.isWindows) {
+      final win = valid.where((a) {
+        final n = (a['name'] as String).toLowerCase();
+        return n.endsWith('.exe') || n.endsWith('.msi') || (n.contains('windows') && n.endsWith('.zip'));
+      }).toList();
+      if (win.isEmpty) return null;
+      return win.firstWhere(
+        (a) => (a['name'] as String).toLowerCase().endsWith('.exe'),
+        orElse: () => win.first,
+      );
     }
-    return apks.first;
+
+    if (Platform.isLinux) {
+      final linux = valid.where((a) {
+        final n = (a['name'] as String).toLowerCase();
+        return n.endsWith('.appimage') ||
+            n.endsWith('.deb') ||
+            n.endsWith('.rpm') ||
+            (n.contains('linux') && n.endsWith('.tar.gz'));
+      }).toList();
+      if (linux.isEmpty) return null;
+      return linux.firstWhere(
+        (a) => (a['name'] as String).toLowerCase().endsWith('.appimage'),
+        orElse: () => linux.first,
+      );
+    }
+
+    if (Platform.isMacOS) {
+      final mac = valid.where((a) {
+        final n = (a['name'] as String).toLowerCase();
+        return n.endsWith('.dmg') || (n.contains('macos') && n.endsWith('.zip'));
+      }).toList();
+      if (mac.isEmpty) return null;
+      return mac.firstWhere(
+        (a) => (a['name'] as String).toLowerCase().endsWith('.dmg'),
+        orElse: () => mac.first,
+      );
+    }
+
+    return null;
   }
 
   static bool isRemoteNewer(String remote, String current) {

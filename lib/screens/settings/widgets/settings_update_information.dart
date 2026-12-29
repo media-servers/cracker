@@ -157,39 +157,25 @@ class UpdateInformation extends StatelessWidget {
         ),
         ...releaseInfo.preferredDownloads.entries.map(
           (entry) {
-            return FilledButton(
+            final sizeStr = releaseInfo.matchedAssetSizeBytes != null && releaseInfo.matchedAssetSizeBytes! > 0
+                ? ' · ${(releaseInfo.matchedAssetSizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MB'
+                : '';
+            final assetLabel = releaseInfo.matchedAssetName != null
+                ? '${releaseInfo.matchedAssetName}$sizeStr'
+                : '${entry.key.prettifyKey()}$sizeStr';
+            return FilledButton.icon(
               onPressed: () {
-                if (Platform.isAndroid && entry.key == 'android') {
+                if (Platform.isAndroid) {
                   showAppUpdateDialog(context);
                 } else {
                   launchUrl(context, entry.value);
                 }
               },
-              child: Text(
-                entry.key.prettifyKey(),
-              ),
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: Text(assetLabel),
             );
           },
         ),
-        if (releaseInfo.url.isNotEmpty)
-          OutlinedButton.icon(
-            onPressed: () => launchUrl(context, releaseInfo.url),
-            icon: const Icon(Icons.open_in_new),
-            label: const Text('Open Release on GitHub'),
-          ),
-        if (releaseInfo.otherDownloads.isNotEmpty) ...[
-          const Divider(),
-          ...releaseInfo.otherDownloads.entries.map(
-            (entry) {
-              return ElevatedButton(
-                onPressed: () => launchUrl(context, entry.value),
-                child: Text(
-                  entry.key.prettifyKey(),
-                ),
-              );
-            },
-          ),
-        ],
       ].addInBetween(const SizedBox(height: 12)),
     );
   }

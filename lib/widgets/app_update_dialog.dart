@@ -277,7 +277,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> with WidgetsBindingOb
                 FilledButton.icon(
                   onPressed: _onUpdateNow,
                   icon: const Icon(Icons.download_rounded, size: 18),
-                  label: const Text('Update now'),
+                  label: Text(
+                    rel.apkSizeBytes != null && rel.apkSizeBytes! > 0
+                        ? 'Update now · ${_formatMb(rel.apkSizeBytes!)} MB'
+                        : 'Update now',
+                  ),
                 ),
               ],
             ),
