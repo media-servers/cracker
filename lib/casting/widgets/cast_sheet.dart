@@ -1,0 +1,497 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:iconsax_plus/iconsax_plus.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:fladder/casting/cast_engine_provider.dart';
+import 'package:fladder/casting/models/cast_models.dart';
+import 'package:fladder/casting/widgets/dark_remote_screen.dart';
+import 'package:fladder/casting/widgets/extended_sources_sheet.dart';
+import 'package:fladder/models/item_base_model.dart';
+import 'package:fladder/providers/api_provider.dart';
+import 'package:fladder/providers/user_provider.dart';
+import 'package:fladder/providers/video_player_provider.dart';
+
+Future<void> showGo2TvCastSheet(
+  BuildContext context, {
+  ItemBaseModel? item,
+  String? itemId,
+  String? upstreamUrl,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => Go2TvCastSheet(
+      item: item,
+      itemId: itemId,
+      initialUpstreamUrl: upstreamUrl,
+    ),
+  );
+}
+
+class Go2TvCastSheet extends ConsumerStatefulWidget {
+  const Go2TvCastSheet({
+    super.key,
+    this.item,
+    this.itemId,
+    this.initialUpstreamUrl,
+  });
+
+  final ItemBaseModel? item;
+  final String? itemId;
+  final String? initialUpstreamUrl;
+
+  @override
+  ConsumerState<Go2TvCastSheet> createState() => _Go2TvCastSheetState();
+}
+
+class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBindingObserver {
+  bool _batteryBannerDismissed = false;
+  String? _resolvedUpstream;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _resolvedUpstream = _resolveMediaUrl();
+    Future.microtask(() async {
+      final notifier = ref.read(castEngineProvider.notifier);
+      notifier.checkBatteryOptimization();
+      notifier.scanDevices();
+      final url = _resolvedUpstream;
+      if (url != null && url.isNotEmpty) {
+        await notifier.startServer(
+          upstreamUrl: url,
+          title: widget.item?.name,
+        );
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(castEngineProvider.notifier).checkBatteryOptimization();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  String? _resolveMediaUrl() {
+    if (widget.initialUpstreamUrl?.isNotEmpty == true) {
+      return widget.initialUpstreamUrl;
+    }
+    final activeUrl = ref.read(playBackModel)?.media?.url;
+    if (activeUrl != null && activeUrl.isNotEmpty) {
+      return activeUrl;
+    }
+    final id = widget.item?.id ?? widget.itemId;
+    if (id == null || id.isEmpty) return null;
+    final base = (ref.read(serverUrlProvider) ?? '').replaceAll(RegExp(r'/+$'), '');
+    final token = ref.read(userProvider)?.credentials.token ?? '';
+    if (base.isEmpty) return null;
+    final query = token.isNotEmpty ? '?static=true&api_key=${Uri.encodeQueryComponent(token)}' : '?static=true';
+    return '$base/Videos/$id/stream$query';
+  }
+
+  Future<void> _copy(String text, String label) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$label copied.')));
+    }
+  }
+
+  Future<void> _showDiagnosticsDialog(CastEngineNotifier notifier) async {
+    final text = await notifier.exportDiagnostics();
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cast Diagnostics'),
+        content: SingleChildScrollView(
+          child: SelectableText(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              Navigator.pop(ctx);
+            },
+            child: const Text('Copy'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  Widget _badge(BuildContext context, String label, Color bg, Color fg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(color: fg, fontWeight: FontWeight.w600, fontSize: 10),
+      ),
+    );
+  }
+
+  Widget? _buildBatteryBanner(BuildContext context, CastEngineState state, CastEngineNotifier notifier) {
+    if (!Platform.isAndroid || state.ignoringBatteryOptimizations || _batteryBannerDismissed) {
+      return null;
+    }
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          children: [
+            Icon(IconsaxPlusLinear.battery_charging, size: 18, color: theme.colorScheme.onSecondaryContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Allow Background Activity so Android keeps casting alive on screen lock.',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSecondaryContainer),
+              ),
+            ),
+            TextButton(onPressed: notifier.requestBatteryOptimizationExemption, child: const Text('Allow')),
+            IconButton(
+              tooltip: 'Dismiss',
+              icon: const Icon(Icons.close, size: 16),
+              onPressed: () => setState(() => _batteryBannerDismissed = true),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(castEngineProvider);
+    final notifier = ref.read(castEngineProvider.notifier);
+    final theme = Theme.of(context);
+    final title = widget.item?.name ?? 'Cracker Stream';
+    final batteryBanner = _buildBatteryBanner(context, state, notifier);
+
+    if (state.casting) {
+      return DarkRemoteView(
+        state: state,
+        notifier: notifier,
+        title: title,
+        batteryBanner: batteryBanner,
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 20,
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ?batteryBanner,
+              Row(
+                children: [
+                  const Icon(IconsaxPlusLinear.mirroring_screen),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(title, style: theme.textTheme.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(state.isRunning ? 'Relay Ready' : 'Idle'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // Cast to Laptop / Web Browser card
+              Card(
+                color: theme.colorScheme.surfaceContainerHigh,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(IconsaxPlusLinear.global, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Cast to Laptop / Web Browser',
+                              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          _badge(
+                            context,
+                            state.browserConnected ? 'Connected' : 'Waiting for browser...',
+                            state.browserConnected ? Colors.green.withAlpha(45) : theme.colorScheme.surfaceContainerHighest,
+                            state.browserConnected ? Colors.green : theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (state.browserUrl != null && state.browserCode != null) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SelectableText(
+                                state.browserUrl!,
+                                style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Copy browser URL',
+                              icon: const Icon(IconsaxPlusLinear.copy, size: 18),
+                              onPressed: () => _copy(state.browserUrl!, 'Browser URL'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                'Code: ${state.browserCode!}',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w700,
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton.icon(
+                              onPressed: () => _copy(state.browserCode!, '6-digit code'),
+                              icon: const Icon(IconsaxPlusLinear.copy, size: 16),
+                              label: const Text('Copy code'),
+                            ),
+                          ],
+                        ),
+                      ] else ...[
+                        Text(
+                          'Open on any laptop or TV browser on the same Wi-Fi.',
+                          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: (state.loading || (_resolvedUpstream ?? '').isEmpty)
+                              ? null
+                              : () => notifier.startServer(upstreamUrl: _resolvedUpstream!, title: title),
+                          icon: const Icon(IconsaxPlusLinear.play_circle, size: 18),
+                          label: const Text('Generate Browser Link'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      state.scanning ? 'Scanning Wi-Fi...' : 'Nearby Receivers (${state.devices.length})',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                  if (state.scanning)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 6),
+                      child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    ),
+                  IconButton(
+                    tooltip: 'Refresh',
+                    icon: const Icon(IconsaxPlusLinear.refresh, size: 18),
+                    onPressed: notifier.scanDevices,
+                  ),
+                ],
+              ),
+              if (state.devices.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    state.scanning
+                        ? 'Scanning Wi-Fi for Google Cast, DLNA & AirPlay...'
+                        : 'No receivers found on this Wi-Fi — tap Refresh or use the browser link above.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                )
+              else
+                ...state.devices.map((device) {
+                  final (bg, fg) = switch (device.protocol) {
+                    CastProtocol.googleCast => (theme.colorScheme.primaryContainer, theme.colorScheme.onPrimaryContainer),
+                    CastProtocol.dlna => (theme.colorScheme.tertiaryContainer, theme.colorScheme.onTertiaryContainer),
+                    CastProtocol.airPlay => (theme.colorScheme.secondaryContainer, theme.colorScheme.onSecondaryContainer),
+                    CastProtocol.dial => (theme.colorScheme.surfaceContainerHighest, theme.colorScheme.onSurfaceVariant),
+                  };
+
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(device.supportsOneTapCast ? IconsaxPlusLinear.mirroring_screen : IconsaxPlusLinear.monitor),
+                      title: Text(device.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Wrap(
+                        spacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          _badge(context, device.protocolLabel, bg, fg),
+                          Text(device.host, style: theme.textTheme.labelSmall?.copyWith(fontFamily: 'monospace')),
+                        ],
+                      ),
+                      trailing: FilledButton.tonalIcon(
+                        icon: Icon(device.supportsOneTapCast ? IconsaxPlusLinear.play : IconsaxPlusLinear.link, size: 16),
+                        label: Text(device.supportsOneTapCast ? 'Cast' : 'Try'),
+                        onPressed: (state.loading || (_resolvedUpstream ?? '').isEmpty)
+                            ? null
+                            : () => notifier.castToDevice(device, upstreamUrl: _resolvedUpstream!, title: title),
+                      ),
+                    ),
+                  );
+                }),
+              if (state.error != null) ...[
+                const SizedBox(height: 8),
+                Card(
+                  color: theme.colorScheme.errorContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(state.error!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onErrorContainer)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                title: Text('Advanced', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                children: [
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Relaxed Device Discovery'),
+                    subtitle: const Text('Include generic UPnP root devices'),
+                    value: state.settings.relaxedDiscovery,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(relaxedDiscovery: v)),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Tailscale Peer Casting'),
+                    subtitle: const Text('Allow 100.64.0.0/10 Tailscale clients to connect'),
+                    value: state.settings.tailscalePeerCasting,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(tailscalePeerCasting: v)),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('AirPlay 2 Discovery'),
+                    value: state.settings.airPlayEnabled,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(airPlayEnabled: v)),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('DLNA Gapless Playback'),
+                    value: state.settings.gaplessPlayback,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(gaplessPlayback: v)),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Auto-Retry with Transcode'),
+                    value: state.settings.autoRetryTranscode,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(autoRetryTranscode: v)),
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Burn-in PGS / Bitmap Subtitles'),
+                    value: state.settings.burnInSubtitles,
+                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(burnInSubtitles: v)),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => showExtendedSourcesSheet(context),
+                          icon: const Icon(IconsaxPlusLinear.radio, size: 16),
+                          label: const Text('Radio / Magnet / RTMP'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => _showDiagnosticsDialog(notifier),
+                        icon: const Icon(IconsaxPlusLinear.document_text, size: 16),
+                        label: const Text('Diagnostics'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+              if (state.isRunning || Platform.isAndroid) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (state.isRunning)
+                      OutlinedButton.icon(
+                        onPressed: notifier.stopAll,
+                        icon: Icon(IconsaxPlusLinear.stop_circle, size: 16, color: theme.colorScheme.error),
+                        label: Text('Stop', style: TextStyle(color: theme.colorScheme.error)),
+                      ),
+                    if (state.isRunning && Platform.isAndroid) const SizedBox(width: 8),
+                    if (Platform.isAndroid)
+                      Expanded(
+                        child: Align(
+                          alignment: state.isRunning ? Alignment.centerRight : Alignment.center,
+                          child: TextButton.icon(
+                            onPressed: notifier.openSystemCastSettings,
+                            icon: Icon(IconsaxPlusLinear.screenmirroring, size: 16, color: theme.colorScheme.onSurfaceVariant),
+                            label: Text(
+                              'Android Screen Mirroring',
+                              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

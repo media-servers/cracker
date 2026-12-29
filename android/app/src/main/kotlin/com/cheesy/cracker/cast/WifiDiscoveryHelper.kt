@@ -226,7 +226,21 @@ class WifiDiscoveryHelper(context: Context) {
                     Log.w(TAG, "No physical Wi-Fi Network available; SSDP socket will use default routing")
                 }
 
-                socket.bind(InetSocketAddress(0))
+                var boundSsdpPort = 0
+                for (udpPort in 3339..3438) {
+                    try {
+                        socket.bind(InetSocketAddress(udpPort))
+                        boundSsdpPort = udpPort
+                        break
+                    } catch (_: IOException) {
+                        // Try next port in go2tv SSDP range 3339-3438
+                    }
+                }
+                if (boundSsdpPort == 0) {
+                    socket.bind(InetSocketAddress(0))
+                    boundSsdpPort = socket.localPort
+                }
+                Log.i(TAG, "SSDP MulticastSocket bound on UDP port $boundSsdpPort (go2tv range 3339-3438)")
 
                 if (wlanInterface != null) {
                     try {
@@ -315,106 +329,15 @@ class WifiDiscoveryHelper(context: Context) {
         }
     }
 
-    fun scanMdnsOnWifi(
-        queryBytes: ByteArray,
-        timeoutMs: Int,
-        onComplete: (List<Map<String, Any>>) -> Unit
-    ) {
-        start()
-        executor.execute {
-            val results = mutableListOf<Map<String, Any>>()
-            activeScans.incrementAndGet()
-            acquireMulticastLock()
-
-            var socket: DatagramSocket? = null
-            try {
-                val net = ensureWifiNetwork(waitMs = 1500)
-                val wifiIp = extractIpv4(
-                    net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties,
-                    excludeTailscale = true
-                )
-                Log.i(TAG, "mDNS scan starting: wifiLanIp=$wifiIp (boundToWifi=${net != null})")
-
-                // Create an unconnected socket before calling Network.bindSocket().
-                socket = DatagramSocket(null).apply {
-                    reuseAddress = true
-                    soTimeout = 400
-                }
-                if (net != null) {
-                    try {
-                        net.bindSocket(socket)
-                        Log.d(TAG, "mDNS socket bound to physical Wi-Fi Network=$net")
-                    } catch (e: IOException) {
-                        Log.e(TAG, "IOException binding mDNS socket to Wi-Fi network: ${e.message}")
-                    } catch (e: SecurityException) {
-                        Log.e(TAG, "SecurityException binding mDNS socket to Wi-Fi network: ${e.message}")
-                    }
-                } else {
-                    Log.w(TAG, "No physical Wi-Fi Network available; mDNS socket will use default routing")
-                }
-
-                socket.bind(InetSocketAddress(0))
-                val mdnsAddr = InetAddress.getByName("224.0.0.251")
-
-                fun sendQuery() {
-                    try {
-                        socket.send(DatagramPacket(queryBytes, queryBytes.size, mdnsAddr, 5353))
-                        Log.d(TAG, "Sent mDNS PTR query via wifiLanIp=$wifiIp")
-                    } catch (e: IOException) {
-                        Log.e(TAG, "IOException sending mDNS query: ${e.message}")
-                    } catch (e: SecurityException) {
-                        Log.e(TAG, "SecurityException sending mDNS query: ${e.message}")
-                    }
-                }
-
-                sendQuery()
-                val startTime = System.currentTimeMillis()
-                val deadline = startTime + timeoutMs.coerceIn(1000, 10000)
-                var retried = false
-                val buffer = ByteArray(4096)
-
-                while (System.currentTimeMillis() < deadline && !Thread.currentThread().isInterrupted) {
-                    if (!retried && System.currentTimeMillis() - startTime >= 600) {
-                        retried = true
-                        sendQuery()
-                    }
-                    try {
-                        val packet = DatagramPacket(buffer, buffer.size)
-                        socket.receive(packet)
-                        val bytes = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
-                        val remoteIp = packet.address?.hostAddress ?: ""
-                        Log.d(TAG, "mDNS packet (${bytes.size} bytes) from $remoteIp:${packet.port}")
-                        results.add(
-                            mapOf(
-                                "data" to bytes,
-                                "remoteAddress" to remoteIp,
-                                "remotePort" to packet.port,
-                            )
-                        )
-                    } catch (_: SocketTimeoutException) {
-                        // Continue until deadline.
-                    }
-                }
-                Log.i(TAG, "mDNS scan finished with ${results.size} packets")
-            } catch (e: IOException) {
-                Log.e(TAG, "IOException in mDNS scan: ${e.message}")
-            } catch (e: SecurityException) {
-                Log.e(TAG, "SecurityException in mDNS scan: ${e.message}")
-            } catch (e: Exception) {
-                Log.e(TAG, "Unexpected error in mDNS scan: ${e.message}")
-            } finally {
-                try {
-                    socket?.close()
-                } catch (_: Exception) {}
-                activeScans.decrementAndGet()
-                releaseMulticastLock()
-                onComplete(results)
-            }
-        }
+    fun getPhysicalWifiLanIp(): String? {
+        val net = ensureWifiNetwork(waitMs = 1200)
+        val lp = net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties
+        return extractIpv4(lp, excludeTailscale = true)
     }
 
     fun scanNsdOnWifi(
         timeoutMs: Int,
+        serviceType: String = "_googlecast._tcp.",
         onComplete: (List<Map<String, Any?>>) -> Unit
     ) {
         start()
@@ -456,8 +379,10 @@ class WifiDiscoveryHelper(context: Context) {
                             val attrs = serviceInfo.attributes
                             val fn = attrs["fn"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
                             val md = attrs["md"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                                ?: attrs["model"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
                             val name = fn ?: serviceInfo.serviceName
-                            val port = if (serviceInfo.port > 0) serviceInfo.port else 8009
+                            val defaultPort = if (serviceType.contains("airplay")) 7000 else 8009
+                            val port = if (serviceInfo.port > 0) serviceInfo.port else defaultPort
                             val key = "$hostAddr:$port"
 
                             discovered[key] = mapOf(
@@ -465,8 +390,9 @@ class WifiDiscoveryHelper(context: Context) {
                                 "host" to hostAddr,
                                 "port" to port,
                                 "model" to md,
+                                "serviceType" to serviceType,
                             )
-                            Log.i(TAG, "NsdManager resolved Google Cast: '$name' at $hostAddr:$port (model=$md)")
+                            Log.i(TAG, "NsdManager resolved $serviceType: '$name' at $hostAddr:$port (model=$md)")
                         }
                     }
 
@@ -495,7 +421,7 @@ class WifiDiscoveryHelper(context: Context) {
             }
 
             try {
-                nsdManager.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+                nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
                 Thread.sleep(timeoutMs.coerceIn(1000, 10000).toLong())
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -505,7 +431,7 @@ class WifiDiscoveryHelper(context: Context) {
                 runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
                 activeScans.decrementAndGet()
                 releaseMulticastLock()
-                Log.i(TAG, "NsdManager scan finished with ${discovered.size} Google Cast device(s)")
+                Log.i(TAG, "NsdManager scan ($serviceType) finished with ${discovered.size} device(s)")
                 onComplete(discovered.values.toList())
             }
         }

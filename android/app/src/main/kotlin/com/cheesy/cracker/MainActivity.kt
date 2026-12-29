@@ -42,6 +42,8 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private lateinit var videoPlayerLauncher: ActivityResultLauncher<Intent>
     private var videoPlayerCallback: ((Result<StartResult>) -> Unit)? = null
     private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
+    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer()
+    private val go2TvExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,6 +55,16 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.cheesy.cracker/cast_discovery"
         )
+        go2TvHttpServer.onBrowserConnectedChanged = { connected ->
+            runOnUiThread {
+                castDiscoveryChannel.invokeMethod("onBrowserConnectedChanged", connected)
+            }
+        }
+        go2TvHttpServer.onBrowserState = { rawJson ->
+            runOnUiThread {
+                castDiscoveryChannel.invokeMethod("onBrowserState", rawJson)
+            }
+        }
         com.cheesy.cracker.player.ExternalPlaybackService.castActionListener = { action ->
             runOnUiThread {
                 castDiscoveryChannel.invokeMethod("onCastNotificationAction", action)
@@ -81,16 +93,76 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     }
                 }
 
-                "scanMdnsOnWifi" -> {
-                    val queryBytes = call.argument<ByteArray>("queryBytes")
-                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
-                    if (queryBytes == null) {
-                        result.success(emptyList<Map<String, Any>>())
-                    } else {
-                        wifiDiscoveryHelper.scanMdnsOnWifi(queryBytes, timeoutMs) { packets ->
-                            runOnUiThread { result.success(packets) }
+                "startGo2TvServer" -> {
+                    val upstreamUrl = call.argument<String>("upstreamUrl") ?: ""
+                    val title = call.argument<String>("title")
+                    val subtitleUpstreamUrl = call.argument<String>("subtitleUpstreamUrl")
+                    val subtitleText = call.argument<String>("subtitleText")
+                    val artUpstreamUrl = call.argument<String>("artUpstreamUrl")
+                    val allowTailscalePeers = call.argument<Boolean>("allowTailscalePeers") ?: false
+                    go2TvExecutor.execute {
+                        try {
+                            val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
+                            if (lanIp.isNullOrBlank()) {
+                                runOnUiThread {
+                                    result.error("NO_LAN_IP", "No physical Wi-Fi LAN IPv4 found", null)
+                                }
+                            } else {
+                                val info = go2TvHttpServer.startOrUpdate(
+                                    upstreamUrl = upstreamUrl,
+                                    lanIp = lanIp,
+                                    title = title,
+                                    subtitleUpstreamUrl = subtitleUpstreamUrl,
+                                    subtitleText = subtitleText,
+                                    artUpstreamUrl = artUpstreamUrl,
+                                    allowTailscalePeers = allowTailscalePeers,
+                                )
+                                runOnUiThread { result.success(info) }
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("SERVER_ERROR", e.message ?: "Failed to start Go2TvHttpServer", null)
+                            }
                         }
                     }
+                }
+
+                "stopGo2TvServer" -> {
+                    go2TvExecutor.execute {
+                        go2TvHttpServer.stop()
+                        runOnUiThread { result.success(true) }
+                    }
+                }
+
+                "sendBrowserCommand" -> {
+                    val cmd = call.argument<String>("cmd") ?: ""
+                    val value = call.argument<Double>("value")
+                    val url = call.argument<String>("url")
+                    val title = call.argument<String>("title")
+                    val subtitleUrl = call.argument<String>("subtitleUrl")
+                    go2TvExecutor.execute {
+                        go2TvHttpServer.sendBrowserCommand(
+                            cmd = cmd,
+                            value = value,
+                            url = url,
+                            title = title,
+                            subtitleUrl = subtitleUrl,
+                        )
+                        runOnUiThread { result.success(true) }
+                    }
+                }
+
+                "getCastDiagnostics" -> {
+                    val netInfo = wifiDiscoveryHelper.getNetworkInfo()
+                    val ifaceInfo = go2TvHttpServer.getNetworkInterfacesSummary()
+                    val logs = go2TvHttpServer.getDiagnosticLogs()
+                    result.success(
+                        mapOf(
+                            "networkInfo" to netInfo,
+                            "server" to ifaceInfo,
+                            "logs" to logs,
+                        )
+                    )
                 }
 
                 "openCastSettings" -> {
@@ -155,7 +227,8 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
 
                 "scanNsdOnWifi" -> {
                     val timeoutMs = call.argument<Int>("timeoutMs") ?: 4500
-                    wifiDiscoveryHelper.scanNsdOnWifi(timeoutMs) { devices ->
+                    val serviceType = call.argument<String>("serviceType") ?: "_googlecast._tcp."
+                    wifiDiscoveryHelper.scanNsdOnWifi(timeoutMs, serviceType) { devices ->
                         runOnUiThread { result.success(devices) }
                     }
                 }

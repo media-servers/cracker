@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fladder/providers/cast/cast_relay_provider.dart';
-import 'package:fladder/providers/cast/dlna_client.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 void main() {
@@ -111,12 +110,12 @@ void main() {
 
       final r = CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.42');
       expect(r, isNotNull);
-      expect(r!.kind, CastReceiverKind.dial);
+      expect(r!.protocol, CastProtocol.dial);
       expect(r.host, '192.168.1.42');
       expect(r.port, 8008);
       expect(r.manufacturer, 'Amazon');
       expect(r.name, contains('Amazon Fire TV'));
-      expect(r.kindLabel, 'DIAL / Fire TV');
+      expect(r.protocolLabel, 'Mirror Only');
       expect(r.locationUrl, 'http://192.168.1.42:8008/ssdp/device-desc.xml');
     });
 
@@ -128,7 +127,7 @@ void main() {
 
       final r = CastRelayNotifier.parseSsdpResponse(raw, remoteAddress: '192.168.1.50');
       expect(r, isNotNull);
-      expect(r!.kind, CastReceiverKind.dlna);
+      expect(r!.protocol, CastProtocol.dlna);
       expect(r.host, '192.168.1.50');
       expect(r.port, 49152);
     });
@@ -297,14 +296,15 @@ void main() {
   </device>
 </root>
 ''';
-      final ctrl = DlnaClient.parseAvTransportControlUrl(
+      final ctrl = DlnaAvTransportClient.parseServiceControlUrl(
         xml,
         Uri.parse('http://192.168.1.42:49152/description.xml'),
+        'avtransport:1',
       );
       expect(ctrl, 'http://192.168.1.42:49152/upnp/control/avtransport1');
     });
 
-    test('executes SetAVTransportURI, Play, Pause, and Stop SOAP actions', () async {
+    test('executes SetAVTransportURI, SetNextAVTransportURI, Play, Pause, Seek, and Stop SOAP actions', () async {
       final actions = <String>[];
       final bodies = <String>[];
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -316,7 +316,7 @@ void main() {
         await req.response.close();
       });
 
-      final client = DlnaClient();
+      final client = DlnaAvTransportClient();
       try {
         final ctrlUrl = 'http://127.0.0.1:${server.port}/upnp/control/avtransport1';
         await client.loadAndPlay(
@@ -325,19 +325,28 @@ void main() {
           title: 'Movie & More',
           contentType: 'video/mp4',
         );
+        await client.setNextUri(
+          mediaUrl: 'http://192.168.1.10:8080/abc/next.mp4',
+          title: 'Next Episode',
+          contentType: 'video/mp4',
+        );
         await client.pause();
+        await client.seek(125);
         await client.play();
         await client.stop();
 
         expect(actions, [
           '"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI"',
           '"urn:schemas-upnp-org:service:AVTransport:1#Play"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#SetNextAVTransportURI"',
           '"urn:schemas-upnp-org:service:AVTransport:1#Pause"',
+          '"urn:schemas-upnp-org:service:AVTransport:1#Seek"',
           '"urn:schemas-upnp-org:service:AVTransport:1#Play"',
           '"urn:schemas-upnp-org:service:AVTransport:1#Stop"',
         ]);
         expect(bodies.first, contains('Movie &amp;amp; More'));
         expect(bodies.first, contains('DLNA.ORG_OP=01'));
+        expect(bodies[4], contains('00:02:05'));
       } finally {
         client.disconnect();
         await server.close(force: true);

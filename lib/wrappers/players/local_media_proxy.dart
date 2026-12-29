@@ -198,39 +198,25 @@ class LocalMediaProxy {
 
   Future<HttpServer?> _bind({String? lanIp}) async {
     try {
-      HttpServer server;
-      try {
-        if (lanIp != null && lanIp.isNotEmpty) {
-          server = await HttpServer.bind(InternetAddress(lanIp), 8989, shared: true);
-        } else {
-          server = await HttpServer.bind(InternetAddress.anyIPv6, 8989, shared: true, v6Only: false);
-        }
-      } catch (e1) {
-        _log.fine('Bind on ${lanIp ?? 'anyIPv6'}:8989 failed ($e1), trying dual-stack anyIPv6:8989');
+      HttpServer? server;
+      for (var port = 3500; port <= 4499; port++) {
         try {
-          server = await HttpServer.bind(InternetAddress.anyIPv6, 8989, shared: true, v6Only: false);
-        } catch (e2) {
-          _log.fine('Dual-stack anyIPv6:8989 busy ($e2), falling back to ephemeral port 0');
           if (lanIp != null && lanIp.isNotEmpty) {
-            try {
-              server = await HttpServer.bind(InternetAddress(lanIp), 0, shared: true);
-            } catch (_) {
-              server = await HttpServer.bind(InternetAddress.anyIPv6, 0, shared: true, v6Only: false);
-            }
+            server = await HttpServer.bind(InternetAddress(lanIp), port, shared: true);
           } else {
-            server = await HttpServer.bind(InternetAddress.anyIPv6, 0, shared: true, v6Only: false);
+            server = await HttpServer.bind(InternetAddress.anyIPv6, port, shared: true, v6Only: false);
           }
-        }
+          break;
+        } catch (_) {}
       }
+      server ??= await HttpServer.bind(InternetAddress.anyIPv6, 0, shared: true, v6Only: false);
       unawaited(_serveLoop(server));
       final boundAddr = server.address.address;
       final boundPort = server.port;
-      _log.info('Local media proxy listening on $boundAddr:$boundPort');
-      // ignore: avoid_print
-      print('[Cast.proxy] Listening on $boundAddr:$boundPort');
+      _log.info('Fallback media proxy listening on $boundAddr:$boundPort');
       return server;
     } catch (error) {
-      _log.severe('Failed to start local media proxy: $error');
+      _log.severe('Failed to start fallback media proxy: $error');
       return null;
     }
   }

@@ -32,6 +32,7 @@ class ExternalPlaybackService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private var currentMode: String = MODE_EXTERNAL_DISPLAY
     private var currentTitle: String = "Cracker"
@@ -245,6 +246,22 @@ class ExternalPlaybackService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to acquire WifiLock: ${e.message}")
         }
+
+        if (currentMode == MODE_CAST_RELAY) {
+            try {
+                if (multicastLock == null) {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    multicastLock = wm?.createMulticastLock("cracker:cast_service_multicast")
+                        ?.apply { setReferenceCounted(false) }
+                }
+                if (multicastLock?.isHeld == false) {
+                    multicastLock?.acquire()
+                    Log.d(TAG, "MulticastLock acquired")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to acquire MulticastLock: ${e.message}")
+            }
+        }
     }
 
     private fun releaseLocks() {
@@ -264,6 +281,15 @@ class ExternalPlaybackService : Service() {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to release WifiLock: ${e.message}")
+        }
+
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+                Log.d(TAG, "MulticastLock released")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release MulticastLock: ${e.message}")
         }
     }
 

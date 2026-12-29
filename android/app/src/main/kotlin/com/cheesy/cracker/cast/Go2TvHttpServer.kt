@@ -1,0 +1,884 @@
+package com.cheesy.cracker.cast
+
+import android.util.Log
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Native Kotlin HTTP media server & LAN Web UI receiver implementing
+ * `go2tv` v3+ dual-route networking on Android:
+ *
+ * - Inbound HTTP server binds strictly to the physical non-VPN Wi-Fi IPv4
+ *   address (`wlan0`) on the first free TCP port in `3500–4499`.
+ * - Upstream Jellyfin/media requests use the default OS route (`HttpURLConnection`),
+ *   keeping Tailscale VPN (`tun0` / `100.x.x.x`) intact.
+ * - Serves `GET /ping` (`pong`), `GET /r/<code>` (self-contained dark HTML5
+ *   receiver), `GET /ws?code=<code>` (RFC 6455 WebSocket sync), and
+ *   `/<secret>/media|sub.srt|sub.vtt|art.jpg` with byte-range seek and DLNA headers.
+ */
+class Go2TvHttpServer {
+    companion object {
+        private const val TAG = "Go2TvHttp"
+        const val PORT_RANGE_START = 3500
+        const val PORT_RANGE_END = 4499
+        private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val DLNA_CONTENT_FEATURES =
+            "DLNA.ORG_OP=01;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    }
+
+    private val running = AtomicBoolean(false)
+    private val random = SecureRandom()
+    private val clientPool: ExecutorService = Executors.newCachedThreadPool()
+    private val wsClients = CopyOnWriteArraySet<WsClient>()
+    private val diagnosticLogs = Collections.synchronizedList(ArrayList<String>(120))
+
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile var boundIp: String? = null
+        private set
+    @Volatile var boundPort: Int = 0
+        private set
+
+    @Volatile var upstreamUrl: String? = null
+    @Volatile var subtitleUpstreamUrl: String? = null
+    @Volatile var subtitleText: String? = null
+    @Volatile var artUpstreamUrl: String? = null
+    @Volatile var contentType: String = "video/mp4"
+    @Volatile var mediaTitle: String = "Cracker Stream"
+    @Volatile var secret: String = ""
+        private set
+    @Volatile var browserCode: String = ""
+        private set
+    @Volatile var allowTailscalePeers: Boolean = false
+    @Volatile private var tokenCounter: Int = 0
+
+    var onBrowserConnectedChanged: ((Boolean) -> Unit)? = null
+    var onBrowserState: ((String) -> Unit)? = null
+
+    val isRunning: Boolean get() = running.get() && serverSocket != null
+    val hasBrowserClient: Boolean get() = wsClients.isNotEmpty()
+
+    private class WsClient(
+        val socket: Socket,
+        val out: OutputStream,
+    ) {
+        @Synchronized
+        fun sendText(text: String) {
+            val payload = text.toByteArray(StandardCharsets.UTF_8)
+            val header = ByteArrayOutputStream()
+            header.write(0x81) // FIN + text frame
+            when {
+                payload.size <= 125 -> header.write(payload.size)
+                payload.size <= 65535 -> {
+                    header.write(126)
+                    header.write((payload.size ushr 8) and 0xFF)
+                    header.write(payload.size and 0xFF)
+                }
+                else -> {
+                    header.write(127)
+                    val len = payload.size.toLong()
+                    for (i in 7 downTo 0) {
+                        header.write(((len ushr (i * 8)) and 0xFFL).toInt())
+                    }
+                }
+            }
+            out.write(header.toByteArray())
+            out.write(payload)
+            out.flush()
+        }
+    }
+
+    private fun recordLog(line: String) {
+        Log.i(TAG, line)
+        synchronized(diagnosticLogs) {
+            if (diagnosticLogs.size >= 120) diagnosticLogs.removeAt(0)
+            diagnosticLogs.add(line)
+        }
+    }
+
+    fun getDiagnosticLogs(): List<String> = synchronized(diagnosticLogs) { diagnosticLogs.toList() }
+
+    fun getNetworkInterfacesSummary(): Map<String, Any?> {
+        val list = mutableListOf<Map<String, String>>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        list.add(
+                            mapOf(
+                                "name" to iface.name,
+                                "ip" to (addr.hostAddress ?: ""),
+                                "isVpn" to (iface.name.lowercase(Locale.US).contains("tun") ||
+                                    isTailscaleIp(addr.hostAddress ?: "")).toString(),
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            recordLog("Interface enum error: ${e.message}")
+        }
+        return mapOf(
+            "boundIp" to boundIp,
+            "boundPort" to boundPort,
+            "interfaces" to list,
+        )
+    }
+
+    @Synchronized
+    fun startOrUpdate(
+        upstreamUrl: String,
+        lanIp: String,
+        title: String? = null,
+        subtitleUpstreamUrl: String? = null,
+        subtitleText: String? = null,
+        artUpstreamUrl: String? = null,
+        allowTailscalePeers: Boolean = false,
+    ): Map<String, Any?> {
+        this.upstreamUrl = upstreamUrl
+        this.subtitleUpstreamUrl = subtitleUpstreamUrl?.takeIf { it.isNotBlank() }
+        this.subtitleText = subtitleText
+        this.artUpstreamUrl = artUpstreamUrl?.takeIf { it.isNotBlank() }
+        this.allowTailscalePeers = allowTailscalePeers
+        if (!title.isNullOrBlank()) {
+            this.mediaTitle = title.trim()
+        }
+        this.contentType = probeContentType(upstreamUrl)
+
+        if (!isRunning || boundIp != lanIp) {
+            stopServerSocketOnly()
+            val bound = bindFirstFreePort(lanIp)
+            if (!bound) {
+                throw IOException("Failed to bind Go2TvHttpServer on $lanIp in ports $PORT_RANGE_START-$PORT_RANGE_END")
+            }
+        }
+
+        tokenCounter++
+        secret = randomHex(16)
+        if (browserCode.isEmpty()) {
+            browserCode = (100000 + random.nextInt(900000)).toString()
+        }
+
+        val ip = boundIp ?: lanIp
+        val port = boundPort
+        val ext = extensionForType(contentType)
+        val mediaUrl = "http://$ip:$port/$secret/media$ext?t=$tokenCounter"
+        val vttUrl = if (this.subtitleUpstreamUrl != null || this.subtitleText != null) {
+            "http://$ip:$port/$secret/sub.vtt?t=$tokenCounter"
+        } else null
+        val srtUrl = if (this.subtitleUpstreamUrl != null || this.subtitleText != null) {
+            "http://$ip:$port/$secret/sub.srt?t=$tokenCounter"
+        } else null
+        val artUrl = if (this.artUpstreamUrl != null) {
+            "http://$ip:$port/$secret/art.jpg"
+        } else null
+        val browserUrl = "http://$ip:$port/r/$browserCode"
+
+        recordLog("Ready: $mediaUrl (browser=$browserUrl, type=$contentType)")
+
+        if (wsClients.isNotEmpty()) {
+            sendBrowserCommand(
+                cmd = "load",
+                url = mediaUrl,
+                title = mediaTitle,
+                subtitleUrl = vttUrl,
+            )
+        }
+
+        return mapOf(
+            "mediaUrl" to mediaUrl,
+            "vttUrl" to vttUrl,
+            "srtUrl" to srtUrl,
+            "artUrl" to artUrl,
+            "browserUrl" to browserUrl,
+            "browserCode" to browserCode,
+            "contentType" to contentType,
+            "boundIp" to ip,
+            "boundPort" to port,
+        )
+    }
+
+    private fun bindFirstFreePort(lanIp: String): Boolean {
+        val bindAddr = runCatching { InetAddress.getByName(lanIp) }.getOrNull()
+        for (port in PORT_RANGE_START..PORT_RANGE_END) {
+            try {
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                if (bindAddr != null) {
+                    ss.bind(InetSocketAddress(bindAddr, port), 50)
+                } else {
+                    ss.bind(InetSocketAddress(port), 50)
+                }
+                serverSocket = ss
+                boundIp = bindAddr?.hostAddress ?: lanIp
+                boundPort = port
+                running.set(true)
+                recordLog("Listening on $boundIp:$boundPort (range $PORT_RANGE_START-$PORT_RANGE_END)")
+                clientPool.execute { acceptLoop(ss) }
+                return true
+            } catch (_: IOException) {
+                // Try next port in 3500..4499
+            }
+        }
+        return false
+    }
+
+    private fun acceptLoop(ss: ServerSocket) {
+        while (running.get() && !ss.isClosed) {
+            try {
+                val socket = ss.accept()
+                clientPool.execute { handleConnection(socket) }
+            } catch (e: IOException) {
+                if (running.get()) {
+                    recordLog("Accept error: ${e.message}")
+                }
+                break
+            }
+        }
+    }
+
+    private fun handleConnection(socket: Socket) {
+        var upgradedToWs = false
+        val rawRemote = socket.inetAddress?.hostAddress ?: ""
+        val remoteIp = normalizeIp(rawRemote)
+        try {
+            socket.soTimeout = 30_000
+            val input = BufferedInputStream(socket.getInputStream())
+            val out = socket.getOutputStream()
+
+            val requestLine = readLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) {
+                writeSimpleResponse(out, 400, "text/plain", "Bad Request".toByteArray())
+                return
+            }
+            val method = parts[0].uppercase(Locale.US)
+            val fullTarget = parts[1]
+            val qIdx = fullTarget.indexOf('?')
+            val rawPath = if (qIdx >= 0) fullTarget.substring(0, qIdx) else fullTarget
+            val query = if (qIdx >= 0) fullTarget.substring(qIdx + 1) else ""
+
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            if (remoteIp.isNotEmpty() && !isAllowedClient(remoteIp, allowTailscalePeers)) {
+                val msg = "403 Forbidden: client IP $remoteIp rejected (LAN only)"
+                recordLog("$method $rawPath from $remoteIp -> 403")
+                writeSimpleResponse(out, 403, "text/plain; charset=utf-8", msg.toByteArray(StandardCharsets.UTF_8))
+                return
+            }
+
+            val segments = rawPath.split('/').filter { it.isNotEmpty() }
+
+            // 1. Health check: GET /ping
+            if ((method == "GET" || method == "HEAD") && segments.size == 1 && segments[0] == "ping") {
+                val body = "pong".toByteArray(StandardCharsets.UTF_8)
+                recordLog("$method /ping from $remoteIp -> 200")
+                writeSimpleResponse(out, 200, "text/plain; charset=utf-8", body, headOnly = method == "HEAD")
+                return
+            }
+
+            // 2. LAN Browser Receiver: GET /r/<code>
+            if ((method == "GET" || method == "HEAD") &&
+                segments.size == 2 &&
+                segments[0] == "r" &&
+                browserCode.isNotEmpty() &&
+                segments[1] == browserCode
+            ) {
+                val hasSub = subtitleUpstreamUrl != null || subtitleText != null
+                val mediaPath = "/$secret/media${extensionForType(contentType)}?t=$tokenCounter"
+                val subPath = if (hasSub) "/$secret/sub.vtt?t=$tokenCounter" else ""
+                val html = buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)
+                val bytes = html.toByteArray(StandardCharsets.UTF_8)
+                recordLog("$method $rawPath from $remoteIp -> 200 (${bytes.size} bytes)")
+                writeSimpleResponse(
+                    out,
+                    200,
+                    "text/html; charset=utf-8",
+                    bytes,
+                    headOnly = method == "HEAD",
+                    extraHeaders = mapOf("Cache-Control" to "no-store"),
+                )
+                return
+            }
+
+            // 3. WebSocket remote sync: GET /ws?code=<code>
+            if (segments.size == 1 && segments[0] == "ws") {
+                val codeParam = parseQueryParam(query, "code") ?: ""
+                if (browserCode.isEmpty() || codeParam != browserCode) {
+                    recordLog("$method /ws from $remoteIp -> 403 (bad code)")
+                    writeSimpleResponse(out, 403, "text/plain", "Forbidden".toByteArray())
+                    return
+                }
+                val wsKey = headers["sec-websocket-key"]
+                if (wsKey.isNullOrBlank()) {
+                    writeSimpleResponse(out, 400, "text/plain", "Bad WebSocket Upgrade".toByteArray())
+                    return
+                }
+                val accept = Base64.getEncoder().encodeToString(
+                    MessageDigest.getInstance("SHA-1")
+                        .digest((wsKey.trim() + WS_MAGIC_GUID).toByteArray(StandardCharsets.US_ASCII))
+                )
+                val handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    "Sec-WebSocket-Accept: $accept\r\n\r\n"
+                out.write(handshake.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                upgradedToWs = true
+                socket.soTimeout = 0
+                val client = WsClient(socket, out)
+                wsClients.add(client)
+                recordLog("WebSocket connected from $remoteIp (clients=${wsClients.size})")
+                onBrowserConnectedChanged?.invoke(true)
+                readWebSocketLoop(input, client)
+                return
+            }
+
+            // 4. Secret-gated media / subtitle / art routes
+            if (secret.isEmpty() || segments.isEmpty() || segments[0] != secret) {
+                recordLog("$method $rawPath from $remoteIp -> 404")
+                writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
+                return
+            }
+
+            if (method == "OPTIONS") {
+                val resp = "HTTP/1.1 204 No Content\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Access-Control-Allow-Methods: GET, HEAD\r\n" +
+                    "Access-Control-Allow-Headers: *, Range\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(resp.toByteArray(StandardCharsets.US_ASCII))
+                out.flush()
+                return
+            }
+
+            if (method != "GET" && method != "HEAD") {
+                writeSimpleResponse(out, 405, "text/plain", "Method Not Allowed".toByteArray())
+                return
+            }
+
+            val subRoute = segments.size == 2 && (segments[1] == "sub.srt" || segments[1] == "sub.vtt")
+            val asVtt = subRoute && segments[1] == "sub.vtt"
+            val isArt = segments.size == 2 && segments[1] == "art.jpg"
+
+            if (subRoute) {
+                serveSubtitles(out, asVtt, method == "HEAD", remoteIp)
+                return
+            }
+
+            val upstream = if (isArt) artUpstreamUrl else upstreamUrl
+            if (upstream.isNullOrBlank()) {
+                writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
+                return
+            }
+
+            proxyUpstream(
+                out = out,
+                method = method,
+                upstream = upstream,
+                rangeHeader = headers["range"],
+                isArt = isArt,
+                remoteIp = remoteIp,
+                requestHostHeader = headers["host"],
+            )
+        } catch (e: Exception) {
+            if (!upgradedToWs) {
+                recordLog("Handler error from $remoteIp: ${e.message}")
+                runCatching {
+                    val err = "Internal error: ${e.message}".toByteArray(StandardCharsets.UTF_8)
+                    writeSimpleResponse(socket.getOutputStream(), 500, "text/plain; charset=utf-8", err)
+                }
+            }
+        } finally {
+            if (!upgradedToWs) {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    private fun readWebSocketLoop(input: InputStream, client: WsClient) {
+        try {
+            while (running.get() && !client.socket.isClosed) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) {
+                    len = (((input.read() and 0xFF) shl 8) or (input.read() and 0xFF)).toLong()
+                } else if (len == 127L) {
+                    len = 0L
+                    for (i in 0 until 8) {
+                        len = (len shl 8) or (input.read().toLong() and 0xFFL)
+                    }
+                }
+                val mask = if (masked) ByteArray(4).also { readFully(input, it) } else null
+                if (len > 1024 * 1024) break
+                val payload = ByteArray(len.toInt())
+                readFully(input, payload)
+                if (mask != null) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                    }
+                }
+                when (opcode) {
+                    0x8 -> break // Close
+                    0x9 -> { // Ping -> Pong
+                        client.out.write(0x8A)
+                        client.out.write(payload.size.coerceAtMost(125))
+                        if (payload.isNotEmpty()) client.out.write(payload, 0, payload.size.coerceAtMost(125))
+                        client.out.flush()
+                    }
+                    0x1 -> { // Text frame
+                        val text = String(payload, StandardCharsets.UTF_8)
+                        onBrowserState?.invoke(text)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            wsClients.remove(client)
+            runCatching { client.socket.close() }
+            recordLog("WebSocket disconnected (clients=${wsClients.size})")
+            onBrowserConnectedChanged?.invoke(wsClients.isNotEmpty())
+        }
+    }
+
+    fun sendBrowserCommand(
+        cmd: String,
+        value: Double? = null,
+        url: String? = null,
+        title: String? = null,
+        subtitleUrl: String? = null,
+    ) {
+        val sb = StringBuilder("{\"cmd\":\"")
+            .append(escapeJson(cmd)).append('"')
+        if (value != null) sb.append(",\"value\":").append(value)
+        if (url != null) sb.append(",\"url\":\"").append(escapeJson(url)).append('"')
+        if (title != null) sb.append(",\"title\":\"").append(escapeJson(title)).append('"')
+        if (subtitleUrl != null) sb.append(",\"subtitleUrl\":\"").append(escapeJson(subtitleUrl)).append('"')
+        sb.append('}')
+        val json = sb.toString()
+        for (client in wsClients) {
+            try {
+                client.sendText(json)
+            } catch (_: Exception) {
+                wsClients.remove(client)
+                runCatching { client.socket.close() }
+            }
+        }
+    }
+
+    private fun serveSubtitles(out: OutputStream, asVtt: Boolean, headOnly: Boolean, remoteIp: String) {
+        val raw = subtitleText ?: run {
+            val subUrl = subtitleUpstreamUrl ?: run {
+                writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
+                return
+            }
+            val conn = (URL(subUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 15_000
+            }
+            try {
+                conn.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+            } finally {
+                conn.disconnect()
+            }
+        }
+        val sanitized = sanitizeSubtitleMarkup(raw)
+        val outText = if (asVtt) srtToVtt(sanitized) else sanitized
+        val bytes = outText.toByteArray(StandardCharsets.UTF_8)
+        val ctype = if (asVtt) "text/vtt; charset=utf-8" else "text/srt; charset=utf-8"
+        recordLog("Subtitle (${if (asVtt) "vtt" else "srt"}) served to $remoteIp (${bytes.size} bytes)")
+        writeSimpleResponse(
+            out = out,
+            status = 200,
+            contentType = ctype,
+            body = bytes,
+            headOnly = headOnly,
+            extraHeaders = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "transferMode.dlna.org" to "Streaming",
+            ),
+        )
+    }
+
+    private fun proxyUpstream(
+        out: OutputStream,
+        method: String,
+        upstream: String,
+        rangeHeader: String?,
+        isArt: Boolean,
+        remoteIp: String,
+        requestHostHeader: String?,
+    ) {
+        val conn = (URL(upstream).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            if (!rangeHeader.isNullOrBlank()) {
+                setRequestProperty("Range", rangeHeader)
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val statusMsg = conn.responseMessage ?: "OK"
+            val respType = conn.contentType ?: contentType
+            val contentLength = conn.contentLengthLong
+            val contentRange = conn.getHeaderField("Content-Range")
+            val acceptRanges = conn.getHeaderField("Accept-Ranges") ?: "bytes"
+
+            val sb = StringBuilder("HTTP/1.1 $code $statusMsg\r\n")
+                .append("Access-Control-Allow-Origin: *\r\n")
+                .append("Content-Type: $respType\r\n")
+            if (contentLength >= 0) sb.append("Content-Length: $contentLength\r\n")
+            if (!contentRange.isNullOrBlank()) sb.append("Content-Range: $contentRange\r\n")
+            if (!isArt) {
+                sb.append("Accept-Ranges: $acceptRanges\r\n")
+                sb.append("contentFeatures.dlna.org: $DLNA_CONTENT_FEATURES\r\n")
+                sb.append("transferMode.dlna.org: Streaming\r\n")
+                if (subtitleUpstreamUrl != null || subtitleText != null) {
+                    val host = requestHostHeader ?: "$boundIp:$boundPort"
+                    sb.append("CaptionInfo.sec: http://$host/$secret/sub.srt\r\n")
+                }
+            }
+            sb.append("Connection: close\r\n\r\n")
+            out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+
+            recordLog("$method /$secret/media from $remoteIp -> $code (range=${rangeHeader ?: "-"})")
+
+            if (method == "HEAD") return
+
+            val stream = if (code >= 400) conn.errorStream else conn.inputStream
+            if (stream != null) {
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                }
+                out.flush()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun probeContentType(url: String): String {
+        return try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                instanceFollowRedirects = true
+            }
+            try {
+                conn.contentType?.takeIf { it.isNotBlank() } ?: "video/mp4"
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            "video/mp4"
+        }
+    }
+
+    private fun writeSimpleResponse(
+        out: OutputStream,
+        status: Int,
+        contentType: String,
+        body: ByteArray,
+        headOnly: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ) {
+        val reason = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            400 -> "Bad Request"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            else -> "Internal Server Error"
+        }
+        val sb = StringBuilder("HTTP/1.1 $status $reason\r\n")
+            .append("Content-Type: $contentType\r\n")
+            .append("Content-Length: ${body.size}\r\n")
+            .append("Access-Control-Allow-Origin: *\r\n")
+        for ((k, v) in extraHeaders) {
+            sb.append("$k: $v\r\n")
+        }
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+        if (!headOnly && body.isNotEmpty()) {
+            out.write(body)
+        }
+        out.flush()
+    }
+
+    @Synchronized
+    fun stop() {
+        upstreamUrl = null
+        secret = ""
+        browserCode = ""
+        stopServerSocketOnly()
+        recordLog("Go2TvHttpServer stopped")
+    }
+
+    private fun stopServerSocketOnly() {
+        running.set(false)
+        for (client in wsClients) {
+            runCatching { client.socket.close() }
+        }
+        wsClients.clear()
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val baos = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (baos.size() == 0) null else baos.toString("UTF-8")
+            if (b == '\n'.code) {
+                val bytes = baos.toByteArray()
+                val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, len, StandardCharsets.UTF_8)
+            }
+            baos.write(b)
+            prev = b
+        }
+    }
+
+    private fun readFully(input: InputStream, buf: ByteArray) {
+        var offset = 0
+        while (offset < buf.size) {
+            val r = input.read(buf, offset, buf.size - offset)
+            if (r < 0) throw EOFException("Unexpected EOF")
+            offset += r
+        }
+    }
+
+    private fun parseQueryParam(query: String, key: String): String? {
+        if (query.isEmpty()) return null
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            val k = if (idx >= 0) pair.substring(0, idx) else pair
+            if (k == key) {
+                val v = if (idx >= 0) pair.substring(idx + 1) else ""
+                return URLDecoder.decode(v, "UTF-8")
+            }
+        }
+        return null
+    }
+
+    private fun randomHex(bytesLen: Int): String {
+        val bytes = ByteArray(bytesLen)
+        random.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun normalizeIp(ip: String): String {
+        val trimmed = ip.trim()
+        return if (trimmed.lowercase(Locale.US).startsWith("::ffff:")) {
+            trimmed.substring(7)
+        } else {
+            trimmed
+        }
+    }
+
+    private fun isTailscaleIp(ip: String): Boolean {
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val first = parts[0].toIntOrNull() ?: return false
+        val second = parts[1].toIntOrNull() ?: return false
+        return first == 100 && second in 64..127
+    }
+
+    private fun isAllowedClient(ip: String, allowTailscale: Boolean): Boolean {
+        if (ip == "127.0.0.1" || ip == "::1") return true
+        if (isTailscaleIp(ip)) return allowTailscale
+        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("169.254.")) return true
+        val parts = ip.split('.')
+        if (parts.size == 4 && parts[0] == "172") {
+            val second = parts[1].toIntOrNull() ?: return false
+            if (second in 16..31) return true
+        }
+        return false
+    }
+
+    private fun sanitizeSubtitleMarkup(srt: String): String {
+        return srt
+            .replace(Regex("""\{\\[^}]*\}"""), "")
+            .replace(Regex("""</?(?![ibu]>)[a-zA-Z][^>]*>""", RegexOption.IGNORE_CASE), "")
+    }
+
+    private fun srtToVtt(srt: String): String {
+        val timeRegex = Regex("""(\d{1,2}:\d{2}:\d{2}),(\d{3})""")
+        val lines = srt.replace("\r\n", "\n").replace("\uFEFF", "").split('\n')
+        val body = lines.joinToString("\n") { line ->
+            if (line.contains("-->")) line.replace(timeRegex, "$1.$2") else line
+        }
+        return "WEBVTT\n\n${body.trimStart()}"
+    }
+
+    private fun extensionForType(type: String): String {
+        val t = type.lowercase(Locale.US)
+        return when {
+            t.contains("matroska") -> ".mkv"
+            t.contains("audio/mp4") || t.contains("m4a") || t.contains("audio/aac") -> ".m4a"
+            t.contains("mp4") -> ".mp4"
+            t.contains("webm") -> ".webm"
+            t.contains("mpegurl") -> ".m3u8"
+            t.contains("mp2t") -> ".ts"
+            t.contains("avi") -> ".avi"
+            t.contains("flac") -> ".flac"
+            t.contains("audio/mpeg") || t.contains("mp3") -> ".mp3"
+            t.contains("ogg") -> ".ogg"
+            t.contains("wav") -> ".wav"
+            else -> ".mp4"
+        }
+    }
+
+    private fun escapeHtml(s: String): String = s
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+
+    private fun escapeJson(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+
+    private fun buildBrowserReceiverHtml(
+        title: String,
+        code: String,
+        mediaPath: String,
+        subPath: String,
+    ): String {
+        val safeTitle = escapeHtml(title)
+        val safeCode = escapeHtml(code)
+        val safeMedia = escapeHtml(mediaPath)
+        val track = if (subPath.isNotEmpty()) {
+            """<track id="sub" kind="subtitles" label="Subtitles" src="${escapeHtml(subPath)}" default>"""
+        } else ""
+        return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$safeTitle — Cracker Receiver</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}
+#wrap{display:flex;flex-direction:column;height:100%}
+#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}
+#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+#status{font-size:12px;color:#9ca3af}
+#status.ok{color:#4ade80}
+#code{font-family:monospace;background:#1a1a1a;padding:3px 7px;border-radius:6px;border:1px solid #333}
+button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}
+button:hover{background:#2d2d2d}
+video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <span id="title">$safeTitle</span>
+    <span id="code">Code: $safeCode</span>
+    <span id="status">Connecting...</span>
+    <button id="fs" type="button">Fullscreen</button>
+  </div>
+  <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="$safeMedia">$track</video>
+</div>
+<script>
+(function(){
+  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),code='$safeCode';
+  let ws=null,rt=null,buf=false;
+  f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});
+  function sendState(){if(!ws||ws.readyState!==1)return;try{ws.send(JSON.stringify({position:Number.isFinite(v.currentTime)?v.currentTime:0,duration:Number.isFinite(v.duration)?v.duration:0,isPlaying:!v.paused&&!v.ended,buffering:buf,volume:Number.isFinite(v.volume)?v.volume:1,muted:v.muted}));}catch(_){}}
+  function setSt(x,ok){s.textContent=x;s.className=ok?'ok':'';}
+  function connect(){
+    clearTimeout(rt);
+    const p=location.protocol==='https:'?'wss:':'ws:';
+    try{ws=new WebSocket(p+'//'+location.host+'/ws?code='+encodeURIComponent(code));}catch(_){setSt('Disconnected',false);rt=setTimeout(connect,2500);return;}
+    ws.onopen=function(){setSt('Connected to phone',true);sendState();};
+    ws.onclose=function(){setSt('Reconnecting...',false);rt=setTimeout(connect,2500);};
+    ws.onerror=function(){setSt('Connection error',false);};
+    ws.onmessage=function(ev){
+      let m;try{m=JSON.parse(ev.data);}catch(_){return;}
+      if(!m||!m.cmd)return;
+      switch(m.cmd){
+        case 'play':v.play().catch(function(){});break;
+        case 'pause':v.pause();break;
+        case 'seek':if(typeof m.value==='number'&&Number.isFinite(m.value))v.currentTime=Math.max(0,m.value);break;
+        case 'volume':if(typeof m.value==='number'&&Number.isFinite(m.value)){v.volume=Math.max(0,Math.min(1,m.value));v.muted=v.volume===0;}break;
+        case 'mute':v.muted=!!m.value;break;
+        case 'stop':v.pause();v.currentTime=0;break;
+        case 'load':
+          if(m.title){t.textContent=m.title;document.title=m.title+' — Cracker Receiver';}
+          if(m.url){
+            v.src=m.url;
+            const o=document.getElementById('sub');if(o)o.remove();
+            if(m.subtitleUrl){const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src=m.subtitleUrl;k.default=true;v.appendChild(k);}
+            v.load();v.play().catch(function(){});
+          }
+          break;
+      }
+      sendState();
+    };
+  }
+  ['play','pause','ended','seeked','seeking','volumechange','loadedmetadata'].forEach(function(e){v.addEventListener(e,function(){if(e==='play'||e==='seeked')buf=false;sendState();});});
+  v.addEventListener('waiting',function(){buf=true;sendState();});
+  v.addEventListener('playing',function(){buf=false;sendState();});
+  setInterval(sendState,1000);connect();
+})();
+</script>
+</body>
+</html>"""
+    }
+}
