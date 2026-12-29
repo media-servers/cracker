@@ -352,7 +352,7 @@ class WifiDiscoveryHelper(context: Context) {
             activeScans.incrementAndGet()
             acquireMulticastLock()
             val discovered = ConcurrentHashMap<String, Map<String, Any?>>()
-            val resolveLock = Any()
+            val resolveSemaphore = java.util.concurrent.Semaphore(1)
 
             val discoveryListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {
@@ -361,47 +361,57 @@ class WifiDiscoveryHelper(context: Context) {
 
                 override fun onServiceFound(service: NsdServiceInfo) {
                     Log.d(TAG, "NsdManager found service: name='${service.serviceName}' type='${service.serviceType}'")
-                    val resolveListener = object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                            Log.w(TAG, "NsdManager resolve failed for '${serviceInfo.serviceName}': code=$errorCode")
-                        }
-
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            @Suppress("DEPRECATION")
-                            val hostAddr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                serviceInfo.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
-                                    ?: serviceInfo.host?.hostAddress
-                            } else {
-                                serviceInfo.host?.hostAddress
+                    executor.execute {
+                        resolveSemaphore.acquire()
+                        val resolvedLatch = CountDownLatch(1)
+                        val resolveListener = object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                                Log.w(TAG, "NsdManager resolve failed for '${serviceInfo.serviceName}': code=$errorCode")
+                                resolvedLatch.countDown()
                             }
-                            if (hostAddr.isNullOrBlank() || isTailscaleIp(hostAddr)) return
 
-                            val attrs = serviceInfo.attributes
-                            val fn = attrs["fn"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
-                            val md = attrs["md"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
-                                ?: attrs["model"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
-                            val name = fn ?: serviceInfo.serviceName
-                            val defaultPort = if (serviceType.contains("airplay")) 7000 else 8009
-                            val port = if (serviceInfo.port > 0) serviceInfo.port else defaultPort
-                            val key = "$hostAddr:$port"
+                            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                                try {
+                                    @Suppress("DEPRECATION")
+                                    val hostAddr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                        serviceInfo.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+                                            ?: serviceInfo.host?.hostAddress
+                                    } else {
+                                        serviceInfo.host?.hostAddress
+                                    }
+                                    if (hostAddr.isNullOrBlank() || isTailscaleIp(hostAddr)) return
 
-                            discovered[key] = mapOf(
-                                "name" to name,
-                                "host" to hostAddr,
-                                "port" to port,
-                                "model" to md,
-                                "serviceType" to serviceType,
-                            )
-                            Log.i(TAG, "NsdManager resolved $serviceType: '$name' at $hostAddr:$port (model=$md)")
+                                    val attrs = serviceInfo.attributes
+                                    val fn = attrs["fn"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                                    val md = attrs["md"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                                        ?: attrs["model"]?.let { String(it, Charsets.UTF_8) }?.takeIf { it.isNotBlank() }
+                                    val name = fn ?: serviceInfo.serviceName
+                                    val defaultPort = if (serviceType.contains("airplay")) 7000 else 8009
+                                    val port = if (serviceInfo.port > 0) serviceInfo.port else defaultPort
+                                    val key = "$hostAddr:$port"
+
+                                    discovered[key] = mapOf(
+                                        "name" to name,
+                                        "host" to hostAddr,
+                                        "port" to port,
+                                        "model" to md,
+                                        "serviceType" to serviceType,
+                                    )
+                                    Log.i(TAG, "NsdManager resolved $serviceType: '$name' at $hostAddr:$port (model=$md)")
+                                } finally {
+                                    resolvedLatch.countDown()
+                                }
+                            }
                         }
-                    }
 
-                    synchronized(resolveLock) {
                         try {
                             @Suppress("DEPRECATION")
                             nsdManager.resolveService(service, resolveListener)
+                            resolvedLatch.await(1500, TimeUnit.MILLISECONDS)
                         } catch (e: Exception) {
                             Log.w(TAG, "NsdManager resolveService error: ${e.message}")
+                        } finally {
+                            resolveSemaphore.release()
                         }
                     }
                 }

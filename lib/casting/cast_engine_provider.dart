@@ -378,6 +378,10 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> scanDevices({Duration timeout = const Duration(seconds: 5)}) async {
+    if (state.scanning) {
+      debugPrint('[Go2Tv] scanDevices() skipped: discovery already in flight');
+      return;
+    }
     state = state.copyWith(scanning: true);
     final found = <String, CastDevice>{};
     final enrichedUrls = <String>{};
