@@ -70,11 +70,48 @@ class AppUpdaterService {
   static final AppUpdaterService instance = AppUpdaterService._();
 
   static const MethodChannel _channel = MethodChannel('com.cheesy.cracker/app_updater');
+  static const EventChannel _progressChannel = EventChannel('com.cheesy.cracker/app_updater_progress');
   static const String latestReleaseApi =
       'https://api.github.com/repos/media-servers/cracker/releases/latest';
 
   final _installResults = StreamController<({bool success, String? message})>.broadcast();
   Stream<({bool success, String? message})> get onInstallResult => _installResults.stream;
+
+  Stream<Map<String, dynamic>> get nativeProgressStream => _progressChannel
+      .receiveBroadcastStream()
+      .where((event) => event is Map)
+      .map((event) => Map<String, dynamic>.from(event as Map));
+
+  Future<bool> startNativeDownload({
+    required String url,
+    required String version,
+    int expectedBytes = 0,
+  }) async {
+    if (!Platform.isAndroid) return false;
+    return (await _channel.invokeMethod<bool>('startUpdateDownload', {
+          'url': url,
+          'version': version,
+          'expectedBytes': expectedBytes,
+        })) ??
+        false;
+  }
+
+  Future<void> cancelNativeDownload() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('cancelUpdateDownload');
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> getNativeDownloadState() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>('getUpdateDownloadState');
+      return raw;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<bool> canRequestPackageInstalls() async {
     if (!Platform.isAndroid) return false;

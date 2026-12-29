@@ -283,6 +283,22 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.cheesy.cracker/app_updater"
         )
+        val updaterProgressChannel = io.flutter.plugin.common.EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.cheesy.cracker/app_updater_progress"
+        )
+        updaterProgressChannel.setStreamHandler(object : io.flutter.plugin.common.EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: io.flutter.plugin.common.EventChannel.EventSink?) {
+                com.cheesy.cracker.updater.UpdateDownloadService.progressListener = { stateMap ->
+                    runOnUiThread { events?.success(stateMap) }
+                }
+                events?.success(com.cheesy.cracker.updater.UpdateDownloadService.currentStateMap)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                com.cheesy.cracker.updater.UpdateDownloadService.progressListener = null
+            }
+        })
         com.cheesy.cracker.updater.UpdateInstallReceiver.installResultListener = { success, message ->
             runOnUiThread {
                 updaterChannel.invokeMethod(
@@ -293,6 +309,28 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
         }
         updaterChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "startUpdateDownload" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    val version = call.argument<String>("version") ?: ""
+                    val expectedBytes = (call.argument<Number>("expectedBytes"))?.toLong() ?: 0L
+                    com.cheesy.cracker.updater.UpdateDownloadService.start(
+                        applicationContext,
+                        url,
+                        version,
+                        expectedBytes,
+                    )
+                    result.success(true)
+                }
+
+                "cancelUpdateDownload" -> {
+                    com.cheesy.cracker.updater.UpdateDownloadService.cancel(applicationContext)
+                    result.success(true)
+                }
+
+                "getUpdateDownloadState" -> {
+                    result.success(com.cheesy.cracker.updater.UpdateDownloadService.currentStateMap)
+                }
+
                 "canRequestPackageInstalls" -> {
                     val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         packageManager.canRequestPackageInstalls()
