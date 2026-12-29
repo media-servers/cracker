@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +13,7 @@ import 'package:fladder/util/list_padding.dart';
 import 'package:fladder/util/localization_helper.dart';
 import 'package:fladder/util/theme_extensions.dart';
 import 'package:fladder/util/update_checker.dart';
+import 'package:fladder/widgets/app_update_dialog.dart';
 
 class SettingsUpdateInformation extends ConsumerStatefulWidget {
   const SettingsUpdateInformation({super.key});
@@ -89,6 +92,15 @@ class _SettingsUpdateInformationState extends ConsumerState<SettingsUpdateInform
               ],
             ),
           ),
+          if (Platform.isAndroid)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: FilledButton.tonalIcon(
+                onPressed: () => showAppUpdateDialog(context),
+                icon: const Icon(Icons.system_update_rounded),
+                label: const Text('Check for Updates'),
+              ),
+            ),
           if (latestRelease != null)
             UpdateInformation(
               releaseInfo: latestRelease,
@@ -146,7 +158,13 @@ class UpdateInformation extends StatelessWidget {
         ...releaseInfo.preferredDownloads.entries.map(
           (entry) {
             return FilledButton(
-              onPressed: () => launchUrl(context, entry.value),
+              onPressed: () {
+                if (Platform.isAndroid && entry.key == 'android') {
+                  showAppUpdateDialog(context);
+                } else {
+                  launchUrl(context, entry.value);
+                }
+              },
               child: Text(
                 entry.key.prettifyKey(),
               ),

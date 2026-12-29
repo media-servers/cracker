@@ -23,7 +23,9 @@ import 'package:fladder/providers/video_player_provider.dart';
 import 'package:fladder/routes/auto_router.dart';
 import 'package:fladder/routes/auto_router.gr.dart';
 import 'package:fladder/screens/login/lock_screen.dart';
+import 'package:fladder/services/app_updater.dart';
 import 'package:fladder/services/notification_service.dart';
+import 'package:fladder/widgets/app_update_dialog.dart';
 import 'package:fladder/wrappers/players/native_player.dart';
 
 typedef PlatformAppBuilder = Widget Function(
@@ -72,7 +74,25 @@ abstract class BaseAppWrapperState<T extends BaseAppWrapper> extends ConsumerSta
       await platformInit();
       _platformReady = true;
       await _initializeNotifications();
+      unawaited(_checkInAppUpdateOnStartup());
     });
+  }
+
+  Future<void> _checkInAppUpdateOnStartup() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    final updater = AppUpdaterService.instance;
+    unawaited(updater.cleanupStaleApks());
+    if (!ref.read(clientSettingsProvider.select((v) => v.checkForUpdates))) return;
+    try {
+      final release = await updater.checkForLatestUpdate(timeout: const Duration(seconds: 6));
+      if (!mounted || release == null || !release.isNewer || release.apkUrl == null) return;
+      final navContext = autoRouter.navigatorKey.currentContext;
+      if (navContext != null && navContext.mounted) {
+        await showAppUpdateDialog(navContext, initialRelease: release);
+      }
+    } catch (_) {
+      // Non-blocking: offline/LAN launches never stall or surface startup errors.
+    }
   }
 
   Future<void> platformInit() async {}
