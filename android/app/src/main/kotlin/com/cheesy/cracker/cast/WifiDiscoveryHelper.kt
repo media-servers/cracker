@@ -449,117 +449,346 @@ class WifiDiscoveryHelper(context: Context) {
         }
     }
 
-    @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
+    @Volatile private var mdnsSocket: MulticastSocket? = null
+    @Volatile private var mdnsLock: WifiManager.MulticastLock? = null
+    @Volatile private var mdnsThread: Thread? = null
+    @Volatile private var mdnsRunning = false
     @Volatile private var registeredServiceName: String? = null
     @Volatile private var registeredPort: Int = 0
+    @Volatile private var registeredIp: String? = null
 
-    fun registerHttpService(port: Int, browseMs: Long = 700): String? {
+    fun registerHttpService(port: Int, probeMs: Long = 600): String? {
         if (port <= 0) return null
-        if (registrationListener != null && registeredPort == port && !registeredServiceName.isNullOrBlank()) {
+        val wifiIp = getPhysicalWifiLanIp()
+        if (wifiIp.isNullOrBlank()) {
+            Log.w(TAG, "mDNS responder skipped: no physical Wi-Fi LAN IP")
+            return null
+        }
+        if (mdnsRunning && registeredPort == port && registeredIp == wifiIp && !registeredServiceName.isNullOrBlank()) {
             return registeredServiceName
         }
         unregisterHttpService()
 
-        val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
-        val takenNames = ConcurrentHashMap.newKeySet<String>()
-        val nameRegex = Regex("^cracker(?:-(\\d+))?$", RegexOption.IGNORE_CASE)
+        val wifiNet = ensureWifiNetwork(1500)
+        val wlanInterface = resolveWlanInterface(wifiLinkProperties, wifiIp)
+        val mdnsGroup = InetAddress.getByName("224.0.0.251")
 
-        val browseListener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
-            override fun onServiceFound(service: NsdServiceInfo) {
-                val raw = service.serviceName.trim()
-                if (nameRegex.matches(raw)) {
-                    takenNames.add(raw.lowercase(Locale.US))
+        val lock = try {
+            wifiManager?.createMulticastLock("CrackerMdnsResponder")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire CrackerMdnsResponder MulticastLock: ${e.message}")
+            null
+        }
+
+        var socket: MulticastSocket? = null
+        try {
+            socket = MulticastSocket(null).apply {
+                reuseAddress = true
+                timeToLive = 255
+                soTimeout = 150
+            }
+            if (wifiNet != null) {
+                try {
+                    wifiNet.bindSocket(socket)
+                } catch (e: Exception) {
+                    Log.w(TAG, "wifiNet.bindSocket(5353) warning: ${e.message}")
                 }
             }
-            override fun onServiceLost(service: NsdServiceInfo) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-        }
-
-        try {
-            acquireMulticastLock()
-            nsdManager.discoverServices("_http._tcp.", NsdManager.PROTOCOL_DNS_SD, browseListener)
-            Thread.sleep(browseMs.coerceIn(400, 1200))
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            socket.bind(InetSocketAddress(5353))
+            if (wlanInterface != null) {
+                socket.networkInterface = wlanInterface
+                socket.joinGroup(InetSocketAddress(mdnsGroup, 5353), wlanInterface)
+            } else {
+                @Suppress("DEPRECATION")
+                socket.joinGroup(mdnsGroup)
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "mDNS pre-browse failed: ${e.message}")
-        } finally {
-            runCatching { nsdManager.stopServiceDiscovery(browseListener) }
-            releaseMulticastLock()
-        }
-
-        var candidate = "cracker"
-        if (takenNames.contains("cracker")) {
-            var idx = 2
-            while (takenNames.contains("cracker-$idx")) {
-                idx++
-            }
-            candidate = "cracker-$idx"
-        }
-
-        val latch = CountDownLatch(1)
-        var resolvedName: String? = null
-        val regListener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                val sanitized = serviceInfo.serviceName
-                    .trim()
-                    .lowercase(Locale.US)
-                    .replace(Regex("[^a-z0-9-]+"), "-")
-                    .trim('-')
-                resolvedName = sanitized.ifBlank { candidate }
-                Log.i(TAG, "mDNS _http._tcp. registered: requested='$candidate' resolved='$resolvedName' port=$port")
-                latch.countDown()
-            }
-
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "mDNS _http._tcp. registration failed: code=$errorCode")
-                latch.countDown()
-            }
-
-            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
-                Log.d(TAG, "mDNS _http._tcp. unregistered: '${serviceInfo.serviceName}'")
-            }
-
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "mDNS _http._tcp. unregistration failed: code=$errorCode")
-            }
-        }
-
-        val info = NsdServiceInfo().apply {
-            serviceName = candidate
-            serviceType = "_http._tcp."
-            this.port = port
-        }
-
-        try {
-            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, regListener)
-            latch.await(1500, TimeUnit.MILLISECONDS)
-        } catch (e: Exception) {
-            Log.w(TAG, "mDNS registerService error: ${e.message}")
-            runCatching { nsdManager.unregisterService(regListener) }
+            Log.e(TAG, "Failed to bind mDNS responder socket on 5353: ${e.message}")
+            runCatching { socket?.close() }
+            runCatching { if (lock?.isHeld == true) lock.release() }
             return null
         }
 
-        if (resolvedName != null) {
-            registrationListener = regListener
-            registeredServiceName = resolvedName
-            registeredPort = port
-        } else {
-            runCatching { nsdManager.unregisterService(regListener) }
+        val ipBytes = InetAddress.getByName(wifiIp).address
+        if (ipBytes.size != 4) {
+            runCatching { socket.close() }
+            runCatching { if (lock?.isHeld == true) lock.release() }
+            return null
         }
-        return resolvedName
+
+        // Probe cracker.local, cracker-2.local, cracker-3.local, ... for ~600ms each
+        var chosenName = "cracker"
+        for (idx in 1..20) {
+            val candidate = if (idx == 1) "cracker" else "cracker-$idx"
+            val fqdn = "$candidate.local"
+            if (!isMdnsNameClaimed(socket, mdnsGroup, fqdn, wifiIp, probeMs)) {
+                chosenName = candidate
+                break
+            }
+            Log.i(TAG, "mDNS probe: $fqdn already claimed on LAN, trying next")
+        }
+
+        mdnsSocket = socket
+        mdnsLock = lock
+        registeredServiceName = chosenName
+        registeredPort = port
+        registeredIp = wifiIp
+        mdnsRunning = true
+
+        // Send initial gratuitous announcement so LAN hosts learn the mapping immediately
+        val announce = buildMdnsAResponse("$chosenName.local", ipBytes, txId = 0, cacheFlush = true)
+        runCatching { socket.send(DatagramPacket(announce, announce.size, mdnsGroup, 5353)) }
+
+        val responderThread = Thread({
+            val buf = ByteArray(1500)
+            val fqdn = "$chosenName.local"
+            Log.i(TAG, "mDNS responder active: $fqdn -> $wifiIp:$port (iface=${wlanInterface?.name})")
+            try {
+                socket.soTimeout = 1000
+                while (mdnsRunning && !socket.isClosed) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    } catch (_: IOException) {
+                        if (!mdnsRunning) break
+                        continue
+                    }
+                    handleMdnsQueryPacket(
+                        socket = socket,
+                        mdnsGroup = mdnsGroup,
+                        data = packet.data,
+                        length = packet.length,
+                        senderAddr = packet.address,
+                        senderPort = packet.port,
+                        targetFqdn = fqdn,
+                        ipBytes = ipBytes,
+                        wifiIp = wifiIp,
+                    )
+                }
+            } catch (e: Exception) {
+                if (mdnsRunning) {
+                    Log.w(TAG, "mDNS responder loop ended: ${e.message}")
+                }
+            }
+        }, "Cracker-mDNS-Responder").apply {
+            isDaemon = true
+            start()
+        }
+        mdnsThread = responderThread
+        return chosenName
     }
 
     fun unregisterHttpService() {
-        val listener = registrationListener ?: return
-        registrationListener = null
+        mdnsRunning = false
+        val sock = mdnsSocket
+        mdnsSocket = null
         registeredServiceName = null
         registeredPort = 0
-        val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
-        runCatching { nsdManager.unregisterService(listener) }
+        registeredIp = null
+        if (sock != null) {
+            runCatching {
+                val mdnsGroup = InetAddress.getByName("224.0.0.251")
+                val wlan = resolveWlanInterface(wifiLinkProperties, getPhysicalWifiLanIp())
+                if (wlan != null) {
+                    sock.leaveGroup(InetSocketAddress(mdnsGroup, 5353), wlan)
+                } else {
+                    @Suppress("DEPRECATION")
+                    sock.leaveGroup(mdnsGroup)
+                }
+            }
+            runCatching { sock.close() }
+        }
+        runCatching { mdnsThread?.interrupt() }
+        mdnsThread = null
+        val lock = mdnsLock
+        mdnsLock = null
+        if (lock != null && lock.isHeld) {
+            runCatching { lock.release() }
+        }
+    }
+
+    private fun isMdnsNameClaimed(
+        socket: MulticastSocket,
+        mdnsGroup: InetAddress,
+        fqdn: String,
+        ownIp: String,
+        probeMs: Long,
+    ): Boolean {
+        val query = buildMdnsAQuery(fqdn)
+        runCatching { socket.send(DatagramPacket(query, query.size, mdnsGroup, 5353)) }
+        val buf = ByteArray(1500)
+        val deadline = System.currentTimeMillis() + probeMs.coerceIn(300, 1200)
+        while (System.currentTimeMillis() < deadline) {
+            val pkt = DatagramPacket(buf, buf.size)
+            try {
+                socket.receive(pkt)
+            } catch (_: SocketTimeoutException) {
+                continue
+            } catch (_: Exception) {
+                break
+            }
+            if (pkt.length < 12) continue
+            val flags = ((pkt.data[2].toInt() and 0xFF) shl 8) or (pkt.data[3].toInt() and 0xFF)
+            if ((flags and 0x8000) == 0) continue // ignore queries
+            val answerIp = extractARecordIp(pkt.data, pkt.length, fqdn)
+            if (answerIp != null && answerIp != ownIp) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleMdnsQueryPacket(
+        socket: MulticastSocket,
+        mdnsGroup: InetAddress,
+        data: ByteArray,
+        length: Int,
+        senderAddr: InetAddress,
+        senderPort: Int,
+        targetFqdn: String,
+        ipBytes: ByteArray,
+        wifiIp: String,
+    ) {
+        if (length < 12) return
+        val txId = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
+        val flags = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
+        if ((flags and 0x8000) != 0) return // ignore responses
+
+        val qdCount = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
+        if (qdCount <= 0 || qdCount > 32) return
+
+        var offset = 12
+        for (i in 0 until qdCount) {
+            val (name, nextOffset) = decodeDnsName(data, length, offset) ?: return
+            offset = nextOffset
+            if (offset + 4 > length) return
+            val qtype = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+            val rawQclass = ((data[offset + 2].toInt() and 0xFF) shl 8) or (data[offset + 3].toInt() and 0xFF)
+            offset += 4
+
+            val unicastRequested = (rawQclass and 0x8000) != 0
+            val qclass = rawQclass and 0x7FFF
+            if (name.equals(targetFqdn, ignoreCase = true) && (qtype == 1 || qtype == 255) && qclass == 1) {
+                val resp = buildMdnsAResponse(
+                    fqdn = targetFqdn,
+                    ipBytes = ipBytes,
+                    txId = if (unicastRequested) txId else 0,
+                    cacheFlush = true,
+                )
+                if (unicastRequested) {
+                    runCatching { socket.send(DatagramPacket(resp, resp.size, senderAddr, senderPort)) }
+                }
+                runCatching { socket.send(DatagramPacket(resp, resp.size, mdnsGroup, 5353)) }
+                Log.i(TAG, "mDNS answered A query for $targetFqdn -> $wifiIp (from ${senderAddr.hostAddress}:$senderPort)")
+                return
+            }
+        }
+    }
+
+    private fun buildMdnsAQuery(fqdn: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        // Header: ID=0, Flags=0, QDCOUNT=1, AN/NS/AR=0
+        out.write(byteArrayOf(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        writeDnsName(out, fqdn)
+        // QTYPE = A (1), QCLASS = IN (1)
+        out.write(byteArrayOf(0, 1, 0, 1))
+        return out.toByteArray()
+    }
+
+    private fun buildMdnsAResponse(
+        fqdn: String,
+        ipBytes: ByteArray,
+        txId: Int,
+        cacheFlush: Boolean,
+    ): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        // Header: ID, Flags=0x8400 (Response + Authoritative), QD=0, AN=1, NS=0, AR=0
+        out.write((txId ushr 8) and 0xFF)
+        out.write(txId and 0xFF)
+        out.write(byteArrayOf(0x84.toByte(), 0x00, 0, 0, 0, 1, 0, 0, 0, 0))
+        writeDnsName(out, fqdn)
+        // TYPE = A (1)
+        out.write(byteArrayOf(0, 1))
+        // CLASS = IN (1) with optional cache-flush bit (0x8001)
+        out.write(if (cacheFlush) 0x80 else 0x00)
+        out.write(0x01)
+        // TTL = 60s
+        out.write(byteArrayOf(0, 0, 0, 60))
+        // RDLENGTH = 4, RDATA = IPv4 bytes
+        out.write(byteArrayOf(0, 4))
+        out.write(ipBytes)
+        return out.toByteArray()
+    }
+
+    private fun writeDnsName(out: java.io.ByteArrayOutputStream, fqdn: String) {
+        for (label in fqdn.trimEnd('.').split('.')) {
+            val bytes = label.toByteArray(Charsets.UTF_8)
+            out.write(bytes.size and 0x3F)
+            out.write(bytes)
+        }
+        out.write(0)
+    }
+
+    private fun decodeDnsName(data: ByteArray, length: Int, startOffset: Int): Pair<String, Int>? {
+        val sb = StringBuilder()
+        var offset = startOffset
+        var jumped = false
+        var nextOffset = startOffset
+        var jumps = 0
+        while (offset < length) {
+            val len = data[offset].toInt() and 0xFF
+            if (len == 0) {
+                if (!jumped) nextOffset = offset + 1
+                return Pair(sb.toString(), nextOffset)
+            }
+            if ((len and 0xC0) == 0xC0) {
+                if (offset + 1 >= length) return null
+                val ptr = ((len and 0x3F) shl 8) or (data[offset + 1].toInt() and 0xFF)
+                if (!jumped) nextOffset = offset + 2
+                jumped = true
+                offset = ptr
+                if (++jumps > 10) return null
+                continue
+            }
+            offset++
+            if (offset + len > length) return null
+            if (sb.isNotEmpty()) sb.append('.')
+            sb.append(String(data, offset, len, Charsets.UTF_8))
+            offset += len
+            if (!jumped) nextOffset = offset
+        }
+        return null
+    }
+
+    private fun extractARecordIp(data: ByteArray, length: Int, targetFqdn: String): String? {
+        if (length < 12) return null
+        val qdCount = ((data[4].toInt() and 0xFF) shl 8) or (data[5].toInt() and 0xFF)
+        val anCount = ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
+        var offset = 12
+        for (i in 0 until qdCount) {
+            val (_, next) = decodeDnsName(data, length, offset) ?: return null
+            offset = next + 4
+            if (offset > length) return null
+        }
+        for (i in 0 until anCount) {
+            val (name, next) = decodeDnsName(data, length, offset) ?: return null
+            offset = next
+            if (offset + 10 > length) return null
+            val rtype = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+            val rdLength = ((data[offset + 8].toInt() and 0xFF) shl 8) or (data[offset + 9].toInt() and 0xFF)
+            offset += 10
+            if (offset + rdLength > length) return null
+            if (rtype == 1 && rdLength == 4 && name.equals(targetFqdn, ignoreCase = true)) {
+                return "${data[offset].toInt() and 0xFF}.${data[offset + 1].toInt() and 0xFF}.${data[offset + 2].toInt() and 0xFF}.${data[offset + 3].toInt() and 0xFF}"
+            }
+            offset += rdLength
+        }
+        return null
     }
 
     private fun resolveWlanInterface(lp: LinkProperties?, wifiIp: String?): NetworkInterface? {
