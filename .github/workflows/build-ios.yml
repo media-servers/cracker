@@ -83,7 +83,16 @@ jobs:
           name: cracker-ios-unsigned-v${{ env.BUILD_NAME }}
           path: cracker-ios-unsigned.ipa
 
-      - name: Attach iOS IPA to GitHub Release
+      - name: Compute IPA size & SHA-256
+        id: ipa_hash
+        run: |
+          SHA=$(shasum -a 256 cracker-ios-unsigned.ipa | awk '{print $1}')
+          SIZE=$(stat -f%z cracker-ios-unsigned.ipa)
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "${SHA}  cracker-ios-unsigned.ipa" > cracker-ios-unsigned.ipa.sha256
+
+      - name: Attach iOS IPA & SHA256SUMS.txt to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -92,3 +101,43 @@ jobs:
             gh release create "$TAG" --title "v${BUILD_NAME}" --generate-notes || true
           fi
           gh release upload "$TAG" cracker-ios-unsigned.ipa --clobber
+          gh release download "$TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.txt 2>/dev/null || touch SHA256SUMS.txt
+          grep -v "  cracker-ios-unsigned.ipa$" SHA256SUMS.txt > SHA256SUMS.tmp || true
+          cat cracker-ios-unsigned.ipa.sha256 >> SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+
+      - name: Update AltStore apps.json on tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout main
+          python3 - <<'PY'
+          import json, datetime
+          with open("apps.json", "r") as f:
+              data = json.load(f)
+          entry = {
+              "version": "${{ env.BUILD_NAME }}",
+              "buildVersion": "${{ env.BUILD_NUMBER }}",
+              "date": datetime.date.today().isoformat(),
+              "size": int("${{ steps.ipa_hash.outputs.size }}"),
+              "downloadURL": "https://github.com/media-servers/cracker/releases/download/${{ env.RELEASE_TAG }}/cracker-ios-unsigned.ipa",
+              "sha256": "${{ steps.ipa_hash.outputs.sha256 }}",
+              "localizedDescription": "Cracker ${{ env.RELEASE_TAG }} release."
+          }
+          versions = [v for v in data["apps"][0].get("versions", []) if v.get("version") != entry["version"]]
+          versions.insert(0, entry)
+          data["apps"][0]["versions"] = versions
+          with open("apps.json", "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+          if ! git diff --quiet apps.json; then
+            git add apps.json
+            git commit -m "chore(altstore): update apps.json for ${{ env.RELEASE_TAG }}"
+            git push origin main
+          fi

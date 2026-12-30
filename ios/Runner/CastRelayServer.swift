@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Network
 import UIKit
@@ -22,6 +23,12 @@ final class CastRelayServer {
     private var syncPlaying: Bool = false
     private var syncPositionSec: Double = 0
     private var syncUpdatedAt: Int64 = 0
+    private var mediaVersion: Int = 1
+    private var subtitleVersion: Int = 1
+    private var subtitleEnabled: Bool = false
+
+    private var audioEngine: AVAudioEngine?
+    private var silentSourceNode: AVAudioSourceNode?
 
     var onSyncAction: ((String) -> Void)?
     var onBrowserConnectedChanged: ((Bool) -> Void)?
@@ -42,6 +49,7 @@ final class CastRelayServer {
                 self.mediaTitle = t
             }
             self.subtitleUpstreamUrl = subtitleUpstreamUrl
+            self.subtitleEnabled = !(subtitleUpstreamUrl ?? "").isEmpty
             self.contentType = self.inferContentType(upstreamUrl)
 
             if self.listener != nil && self.boundPort > 0, let ip = self.boundIp {
@@ -65,6 +73,7 @@ final class CastRelayServer {
                     self.boundPort = port
                     DispatchQueue.main.async {
                         UIApplication.shared.isIdleTimerDisabled = true
+                        self.startSilentKeepAlive()
                     }
                     completion(.success(self.buildResponseMap(ip: wifiIp, port: port)))
                 case .failure(let err):
@@ -81,7 +90,40 @@ final class CastRelayServer {
                 self.mediaTitle = t
             }
             self.subtitleUpstreamUrl = subtitleUpstreamUrl
+            self.subtitleEnabled = !(subtitleUpstreamUrl ?? "").isEmpty
             self.contentType = self.inferContentType(upstreamUrl)
+        }
+    }
+
+    func setRelayTracks(audioIndex: Int?, subtitleIndex: Int?, subtitleUrl: String?, upstreamUrl: String?) {
+        queue.async {
+            var changed = false
+            if let u = upstreamUrl, !u.isEmpty, u != self.upstreamUrl {
+                self.upstreamUrl = u
+                self.mediaVersion += 1
+                changed = true
+            } else if let aIdx = audioIndex, var cur = self.upstreamUrl, !cur.isEmpty {
+                if let range = cur.range(of: #"AudioStreamIndex=[^&]*"#, options: .regularExpression) {
+                    cur.replaceSubrange(range, with: "AudioStreamIndex=\(aIdx)")
+                } else {
+                    cur += cur.contains("?") ? "&AudioStreamIndex=\(aIdx)" : "?AudioStreamIndex=\(aIdx)"
+                }
+                if cur != self.upstreamUrl {
+                    self.upstreamUrl = cur
+                    self.mediaVersion += 1
+                    changed = true
+                }
+            }
+            let nextSubEnabled = subtitleIndex != nil && !(subtitleUrl ?? "").isEmpty
+            if subtitleUrl != self.subtitleUpstreamUrl || nextSubEnabled != self.subtitleEnabled {
+                self.subtitleUpstreamUrl = subtitleUrl
+                self.subtitleEnabled = nextSubEnabled
+                self.subtitleVersion += 1
+                changed = true
+            }
+            if changed {
+                self.syncUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
         }
     }
 
@@ -102,10 +144,49 @@ final class CastRelayServer {
             self.resolvedMdnsName = nil
             self.upstreamUrl = nil
             self.subtitleUpstreamUrl = nil
+            self.subtitleEnabled = false
             DispatchQueue.main.async {
+                self.stopSilentKeepAlive()
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
+    }
+
+    private func startSilentKeepAlive() {
+        if audioEngine?.isRunning == true { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, options: [.mixWithOthers])
+            try session.setActive(true)
+
+            let engine = AVAudioEngine()
+            let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+            let source = AVAudioSourceNode { _, _, frameCount, audioBufferList -> OSStatus in
+                let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+                for buf in abl {
+                    if let data = buf.mData {
+                        memset(data, 0, Int(buf.mDataByteSize))
+                    }
+                }
+                _ = frameCount
+                return noErr
+            }
+            engine.attach(source)
+            engine.connect(source, to: engine.mainMixerNode, format: format)
+            engine.mainMixerNode.outputVolume = 0.0
+            try engine.start()
+            self.silentSourceNode = source
+            self.audioEngine = engine
+        } catch {
+            print("[CastRelayServer] Silent keep-alive error: \(error)")
+        }
+    }
+
+    private func stopSilentKeepAlive() {
+        audioEngine?.stop()
+        audioEngine = nil
+        silentSourceNode = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func getNetworkInfo() -> [String: Any?] {
@@ -392,7 +473,7 @@ final class CastRelayServer {
         }
 
         if path == "/sync/state" && (method == "GET" || method == "HEAD") {
-            let json = "{\"playing\":\(syncPlaying),\"positionSec\":\(syncPositionSec),\"updatedAt\":\(syncUpdatedAt)}"
+            let json = "{\"playing\":\(syncPlaying),\"positionSec\":\(syncPositionSec),\"updatedAt\":\(syncUpdatedAt),\"mediaVersion\":\(mediaVersion),\"subtitleVersion\":\(subtitleVersion),\"subtitleEnabled\":\(subtitleEnabled)}"
             sendSimple(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: Data(json.utf8), headOnly: method == "HEAD")
             return
         }
@@ -415,7 +496,7 @@ final class CastRelayServer {
 
         if (path == "/" || path.hasPrefix("/r/")) && (method == "GET" || method == "HEAD") {
             let html = (upstreamUrl?.isEmpty == false)
-                ? buildPlayerHtml(title: mediaTitle, hasSub: subtitleUpstreamUrl != nil)
+                ? buildPlayerHtml(title: mediaTitle, hasSub: subtitleEnabled || subtitleUpstreamUrl != nil)
                 : buildNoActiveCastHtml()
             sendSimple(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8), headOnly: method == "HEAD")
             return
@@ -426,8 +507,8 @@ final class CastRelayServer {
             return
         }
 
-        if (path == "/sub.vtt" || path == "/sub.srt") && (method == "GET" || method == "HEAD") {
-            proxySubtitle(connection: connection, asVtt: path == "/sub.vtt", headOnly: method == "HEAD")
+        if (path == "/subtitle.vtt" || path == "/sub.vtt" || path == "/sub.srt") && (method == "GET" || method == "HEAD") {
+            proxySubtitle(connection: connection, asVtt: path != "/sub.srt", headOnly: method == "HEAD")
             return
         }
 
@@ -585,14 +666,14 @@ final class CastRelayServer {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let track = hasSub ? "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" src=\"/sub.vtt\" default>" : ""
+        let track = hasSub ? "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" src=\"/subtitle.vtt?v=\(subtitleVersion)\" default>" : ""
         return """
         <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>\(safeTitle) — Cracker</title>
         <style>*{box-sizing:border-box;margin:0;padding:0}html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}#wrap{display:flex;flex-direction:column;height:100%}#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}</style>
         </head><body><div id="wrap"><div id="bar"><span id="title">\(safeTitle)</span><button id="fs" type="button">Fullscreen</button></div>
-        <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="/stream">\(track)</video></div>
-        <script>(function(){const v=document.getElementById('v'),f=document.getElementById('fs');let isApplyingRemoteSync=false,lastSyncAt=0,t=null;function apply(fn){isApplyingRemoteSync=true;clearTimeout(t);try{fn();}finally{t=setTimeout(function(){isApplyingRemoteSync=false;},350);}}function post(type){if(isApplyingRemoteSync)return;fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});}function poll(){fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st||!st.updatedAt||st.updatedAt<=lastSyncAt)return;lastSyncAt=st.updatedAt;apply(function(){const cur=!v.paused&&!v.ended;if(typeof st.playing==='boolean'&&st.playing!==cur){if(st.playing)v.play().catch(function(){});else v.pause();}if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)&&Math.abs((v.currentTime||0)-st.positionSec)>1.5){v.currentTime=Math.max(0,st.positionSec);}});}).catch(function(){});}f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});['play','pause','seeked'].forEach(function(e){v.addEventListener(e,function(){post(e==='seeked'?'seek':e);});});setInterval(poll,1000);})();</script>
+        <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="/stream?v=\(mediaVersion)">\(track)</video></div>
+        <script>(function(){const v=document.getElementById('v'),f=document.getElementById('fs');let isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=\(mediaVersion),lastSubVer=\(subtitleVersion),t=null;function apply(fn){isApplyingRemoteSync=true;clearTimeout(t);try{fn();}finally{t=setTimeout(function(){isApplyingRemoteSync=false;},350);}}function post(type){if(isApplyingRemoteSync)return;fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});}function setSub(en,ver){const o=document.getElementById('sub');if(o)o.remove();if(v.textTracks){for(let i=0;i<v.textTracks.length;i++)v.textTracks[i].mode='disabled';}if(en){const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src='/subtitle.vtt?v='+ver;k.default=true;v.appendChild(k);if(v.textTracks&&v.textTracks.length>0)v.textTracks[v.textTracks.length-1].mode='showing';}}function poll(){fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st)return;if(typeof st.subtitleVersion==='number'&&st.subtitleVersion!==lastSubVer){lastSubVer=st.subtitleVersion;setSub(!!st.subtitleEnabled,st.subtitleVersion);}if(typeof st.mediaVersion==='number'&&st.mediaVersion!==lastMediaVer){lastMediaVer=st.mediaVersion;const pos=(typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0);const wp=!v.paused&&!v.ended;apply(function(){v.src='/stream?v='+st.mediaVersion;v.addEventListener('loadedmetadata',function m(){v.removeEventListener('loadedmetadata',m);if(pos>0)v.currentTime=pos;if(wp)v.play().catch(function(){});});v.load();});}if(!st.updatedAt||st.updatedAt<=lastSyncAt)return;lastSyncAt=st.updatedAt;apply(function(){const cur=!v.paused&&!v.ended;if(typeof st.playing==='boolean'&&st.playing!==cur){if(st.playing)v.play().catch(function(){});else v.pause();}if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)&&Math.abs((v.currentTime||0)-st.positionSec)>1.5){v.currentTime=Math.max(0,st.positionSec);}});}).catch(function(){});}f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});['play','pause','seeked'].forEach(function(e){v.addEventListener(e,function(){post(e==='seeked'?'seek':e);});});setInterval(poll,1000);})();</script>
         </body></html>
         """
     }

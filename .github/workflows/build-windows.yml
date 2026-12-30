@@ -95,3 +95,8 @@ jobs:
             gh release create "$TAG" --title "v${BUILD_NAME}" --generate-notes || true
           fi
           gh release upload "$TAG" cracker-windows-x64.zip --clobber
+          gh release download "$TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.txt 2>/dev/null || touch SHA256SUMS.txt
+          grep -v "  cracker-windows-x64.zip$" SHA256SUMS.txt > SHA256SUMS.tmp || true
+          sha256sum cracker-windows-x64.zip >> SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

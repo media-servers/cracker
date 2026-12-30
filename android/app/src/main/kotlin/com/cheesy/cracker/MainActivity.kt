@@ -194,6 +194,20 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     result.success(true)
                 }
 
+                "setRelayTracks" -> {
+                    val audioIndex = call.argument<Int>("audioIndex")
+                    val subtitleIndex = call.argument<Int>("subtitleIndex")
+                    val subtitleUrl = call.argument<String>("subtitleUrl")
+                    val upstreamUrl = call.argument<String>("upstreamUrl")
+                    go2TvHttpServer.setRelayTracks(
+                        audioIndex = audioIndex,
+                        subtitleIndex = subtitleIndex,
+                        subtitleUrl = subtitleUrl,
+                        upstreamUrlOverride = upstreamUrl,
+                    )
+                    result.success(true)
+                }
+
                 "sendBrowserCommand" -> {
                     val cmd = call.argument<String>("cmd") ?: ""
                     val value = call.argument<Double>("value")

@@ -188,3 +188,8 @@ jobs:
             cracker-linux-x64.pkg.tar.zst \
             cracker-linux-x64.AppImage \
             --clobber
+          gh release download "$TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.txt 2>/dev/null || touch SHA256SUMS.txt
+          grep -vE "  cracker-linux-x64\.(deb|rpm|pkg\.tar\.zst|AppImage)$" SHA256SUMS.txt > SHA256SUMS.tmp || true
+          sha256sum cracker-linux-x64.deb cracker-linux-x64.rpm cracker-linux-x64.pkg.tar.zst cracker-linux-x64.AppImage >> SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

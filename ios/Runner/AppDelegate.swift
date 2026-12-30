@@ -76,6 +76,19 @@ import workmanager_apple
         CastRelayServer.shared.setStreamUrl(upstreamUrl: upstreamUrl, title: title, subtitleUpstreamUrl: subUrl)
         result(true)
 
+      case "setRelayTracks":
+        let audioIdx = (args?["audioIndex"] as? NSNumber)?.intValue
+        let subIdx = (args?["subtitleIndex"] as? NSNumber)?.intValue
+        let subUrl = args?["subtitleUrl"] as? String
+        let upstreamUrl = args?["upstreamUrl"] as? String
+        CastRelayServer.shared.setRelayTracks(
+          audioIndex: audioIdx,
+          subtitleIndex: subIdx,
+          subtitleUrl: subUrl,
+          upstreamUrl: upstreamUrl
+        )
+        result(true)
+
       case "updateSyncState":
         let playing = (args?["playing"] as? Bool) ?? false
         let posSec = (args?["positionSec"] as? NSNumber)?.doubleValue ?? 0.0

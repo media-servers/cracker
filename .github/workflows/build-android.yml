@@ -91,6 +91,9 @@ jobs:
           keyAlias=$KEY_ALIAS
           storeFile=keystore.jks
           EOF
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "::error::Missing Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) on release tag."
+            exit 1
           elif [ -f android/app/keystore.jks ] && [ -f android/app/key.properties ]; then
             echo "Reusing cached fallback keystore so APK upgrades work seamlessly."
           else
@@ -153,12 +156,25 @@ jobs:
           name: cracker-android-arm64-v${{ env.BUILD_NAME }}
           path: build/app/outputs/flutter-apk/cracker-${{ env.BUILD_NAME }}.apk
 
-      - name: Attach APK to GitHub Release
+      - name: Attach APK & SHA256SUMS.txt to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${RELEASE_TAG}"
+          APK_PATH="build/app/outputs/flutter-apk/cracker-${BUILD_NAME}.apk"
+          APK_NAME="cracker-${BUILD_NAME}.apk"
+          SHA=$(sha256sum "$APK_PATH" | awk '{print $1}')
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "v${BUILD_NAME}" --generate-notes || true
           fi
-          gh release upload "$TAG" "build/app/outputs/flutter-apk/cracker-${BUILD_NAME}.apk" --clobber
+          gh release upload "$TAG" "$APK_PATH" --clobber
+          gh release download "$TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.txt 2>/dev/null || touch SHA256SUMS.txt
+          grep -v "  ${APK_NAME}$" SHA256SUMS.txt > SHA256SUMS.tmp || true
+          echo "${SHA}  ${APK_NAME}" >> SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          BODY=$(gh release view "$TAG" --json body -q '.body' 2>/dev/null || echo "")
+          if ! echo "$BODY" | grep -q "apps.json"; then
+            EXTRA=$(printf '\n\n### Checksums & AltStore Source\n- `%s` SHA-256: `%s`\n- AltStore / SideStore Source: https://raw.githubusercontent.com/media-servers/cracker/main/apps.json\n' "$APK_NAME" "$SHA")
+            gh release edit "$TAG" --notes "${BODY}${EXTRA}"
+          fi

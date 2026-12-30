@@ -126,3 +126,8 @@ jobs:
           fi
 
           gh release upload "$TAG" cracker-web-wasm.zip --clobber
+          gh release download "$TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.txt 2>/dev/null || touch SHA256SUMS.txt
+          grep -v "  cracker-web-wasm.zip$" SHA256SUMS.txt > SHA256SUMS.tmp || true
+          sha256sum cracker-web-wasm.zip >> SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

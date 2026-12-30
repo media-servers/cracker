@@ -71,6 +71,26 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
       notifier.scanDevices();
       final url = _resolvedUpstream;
       if (url != null && url.isNotEmpty) {
+        final streams = ref.read(playBackModel)?.mediaStreams;
+        final audioTracks = streams?.audioStreams
+                .map((a) => CastTrackOption(index: a.index, label: a.displayTitle))
+                .toList() ??
+            const <CastTrackOption>[];
+        final subTracks = streams?.subStreams
+                .map((s) => CastTrackOption(index: s.index, label: s.displayTitle, url: s.url))
+                .toList() ??
+            const <CastTrackOption>[];
+        notifier.setQueueItem(
+          CastQueueItem(
+            id: widget.item?.id ?? widget.itemId ?? url,
+            title: widget.item?.name ?? 'Cracker Stream',
+            upstreamUrl: url,
+            audioTracks: audioTracks,
+            subtitles: subTracks,
+            selectedAudioIndex: streams?.defaultAudioStreamIndex,
+            selectedSubtitleIndex: streams?.defaultSubStreamIndex,
+          ),
+        );
         await notifier.startServer(
           upstreamUrl: url,
           title: widget.item?.name,
@@ -235,21 +255,22 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                   Expanded(
                     child: Text(title, style: theme.textTheme.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
-                  if (syncPlayState.isInGroup) ...[
-                    _badge(
-                      context,
-                      'SyncPlay Active',
-                      theme.colorScheme.primaryContainer,
-                      theme.colorScheme.onPrimaryContainer,
-                    ),
-                    const SizedBox(width: 6),
-                  ],
+                  const SizedBox(width: 8),
                   Chip(
                     visualDensity: VisualDensity.compact,
                     label: Text(state.isRunning ? 'Relay Ready' : 'Idle'),
                   ),
                 ],
               ),
+              if (syncPlayState.isInGroup) ...[
+                const SizedBox(height: 6),
+                _badge(
+                  context,
+                  'SyncPlay Active',
+                  theme.colorScheme.primaryContainer,
+                  theme.colorScheme.onPrimaryContainer,
+                ),
+              ],
               const SizedBox(height: 12),
               // Cast to Laptop / Web Browser card
               Card(
@@ -387,6 +408,81 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                             ],
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if ((state.isRunning || state.casting || state.browserConnected) &&
+                  ((state.currentItem?.audioTracks.isNotEmpty ?? false) ||
+                      (state.currentItem?.subtitles.isNotEmpty ?? false))) ...[
+                const SizedBox(height: 12),
+                Card(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Audio & Subtitles (TV / Relay)',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 10),
+                        if (state.currentItem!.audioTracks.isNotEmpty)
+                          DropdownButtonFormField<int>(
+                            initialValue: state.currentItem!.audioTracks
+                                    .any((a) => a.index == state.currentItem!.selectedAudioIndex)
+                                ? state.currentItem!.selectedAudioIndex
+                                : state.currentItem!.audioTracks.first.index,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Audio Track',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: state.currentItem!.audioTracks
+                                .map((a) => DropdownMenuItem<int>(
+                                      value: a.index,
+                                      child: Text(a.label, overflow: TextOverflow.ellipsis),
+                                    ))
+                                .toList(),
+                            onChanged: (idx) {
+                              if (idx == null) return;
+                              final track = state.currentItem!.audioTracks.where((a) => a.index == idx).firstOrNull;
+                              if (track != null) notifier.selectAudioTrack(track);
+                            },
+                          ),
+                        if (state.currentItem!.audioTracks.isNotEmpty && state.currentItem!.subtitles.isNotEmpty)
+                          const SizedBox(height: 10),
+                        if (state.currentItem!.subtitles.isNotEmpty)
+                          DropdownButtonFormField<int?>(
+                            initialValue: state.currentItem!.subtitles
+                                    .any((s) => s.index == state.currentItem!.selectedSubtitleIndex)
+                                ? state.currentItem!.selectedSubtitleIndex
+                                : null,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Subtitle / CC',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('Off')),
+                              ...state.currentItem!.subtitles.map((s) => DropdownMenuItem<int?>(
+                                    value: s.index,
+                                    child: Text(s.label, overflow: TextOverflow.ellipsis),
+                                  )),
+                            ],
+                            onChanged: (idx) {
+                              if (idx == null) {
+                                notifier.selectSubtitleTrack(null);
+                              } else {
+                                final track = state.currentItem!.subtitles.where((s) => s.index == idx).firstOrNull;
+                                notifier.selectSubtitleTrack(track);
+                              }
+                            },
+                          ),
                       ],
                     ),
                   ),

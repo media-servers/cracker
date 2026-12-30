@@ -1105,6 +1105,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     }
   }
 
+  void setQueueItem(CastQueueItem item) {
+    if (state.queue.isEmpty) {
+      state = state.copyWith(queue: [item], currentQueueIndex: 0);
+    }
+  }
+
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
@@ -1115,12 +1121,23 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
     state = state.copyWith(queue: nextQueue);
-    await startServer(
-      upstreamUrl: updated.upstreamUrl,
-      title: updated.title,
-      subtitleUpstreamUrl: track?.url,
-      artUpstreamUrl: updated.artUrl,
-    );
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        await _channel.invokeMethod('setRelayTracks', {
+          'audioIndex': updated.selectedAudioIndex,
+          'subtitleIndex': track?.index,
+          'subtitleUrl': track?.url,
+          'upstreamUrl': updated.upstreamUrl,
+        });
+      } catch (_) {}
+    } else {
+      await startServer(
+        upstreamUrl: updated.upstreamUrl,
+        title: updated.title,
+        subtitleUpstreamUrl: track?.url,
+        artUpstreamUrl: updated.artUrl,
+      );
+    }
   }
 
   Future<void> selectAudioTrack(CastTrackOption track) async {
@@ -1136,12 +1153,23 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
-    await startServer(
-      upstreamUrl: updatedUrl,
-      title: item.title,
-      subtitleUpstreamUrl: item.subtitleUrl,
-      artUpstreamUrl: item.artUrl,
-    );
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        await _channel.invokeMethod('setRelayTracks', {
+          'audioIndex': track.index,
+          'subtitleIndex': item.selectedSubtitleIndex,
+          'subtitleUrl': item.subtitleUrl,
+          'upstreamUrl': updatedUrl,
+        });
+      } catch (_) {}
+    } else {
+      await startServer(
+        upstreamUrl: updatedUrl,
+        title: item.title,
+        subtitleUpstreamUrl: item.subtitleUrl,
+        artUpstreamUrl: item.artUrl,
+      );
+    }
   }
 
   // Extended sources: Internet Radio, Torrent/Magnet, RTMP

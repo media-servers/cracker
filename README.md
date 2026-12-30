@@ -34,6 +34,17 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Cracker Home" width="22%">
+  <img src="docs/screenshots/cast_sheet.png" alt="Cracker Cast Sheet" width="22%">
+  <img src="docs/screenshots/dark_remote.png" alt="AMOLED Dark Remote" width="22%">
+  <img src="docs/screenshots/web_player.png" alt="Hands-off Web Relay" width="31%">
+</p>
+
+---
+
 ## Features
 
 ### 1. Media Browsing & Library

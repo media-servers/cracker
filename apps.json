@@ -1,0 +1,53 @@
+{
+  "name": "Cracker",
+  "identifier": "com.media-servers.cracker",
+  "subtitle": "Jellyfin & Ferrofin client with built-in casting and admin dashboard",
+  "description": "Cracker is a cross-platform Flutter Jellyfin/Ferrofin client (GPL-3.0, based on Fladder) featuring SyncPlay, Tailnet-safe HTTP/mDNS/DLNA/CastV2/AirPlay casting, wired external display mode, and a role-gated Server Admin Control Panel.",
+  "website": "https://github.com/media-servers/cracker",
+  "sourceURL": "https://raw.githubusercontent.com/media-servers/cracker/main/apps.json",
+  "apps": [
+    {
+      "name": "Cracker",
+      "bundleIdentifier": "nl.jknaapen.fladder",
+      "developerName": "media-servers",
+      "subtitle": "Jellyfin & Ferrofin client with SyncPlay & Casting",
+      "localizedDescription": "Browse and stream your Jellyfin/Ferrofin media library, join SyncPlay watch parties, cast seamlessly over Wi-Fi even with Tailscale active, and manage your server with the built-in Admin Control Panel.",
+      "iconURL": "https://raw.githubusercontent.com/media-servers/cracker/main/assets/icons/production/ic_launcher.png",
+      "tintColor": "#F59E0B",
+      "category": "entertainment",
+      "screenshotURLs": [
+        "https://raw.githubusercontent.com/media-servers/cracker/main/docs/screenshots/home.png",
+        "https://raw.githubusercontent.com/media-servers/cracker/main/docs/screenshots/cast_sheet.png",
+        "https://raw.githubusercontent.com/media-servers/cracker/main/docs/screenshots/dark_remote.png",
+        "https://raw.githubusercontent.com/media-servers/cracker/main/docs/screenshots/web_player.png"
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Cracker uses the local network to discover Cast, DLNA, and AirPlay receivers and serve the local web relay on Wi-Fi."
+        }
+      },
+      "permissions": [
+        {
+          "type": "network",
+          "usageDescription": "Cracker uses the local network to discover Cast, DLNA, and AirPlay receivers and serve the local web relay on Wi-Fi."
+        },
+        {
+          "type": "background-audio",
+          "usageDescription": "Keeps audio playback and the local HTTP media relay active when switching apps or locking the screen."
+        }
+      ],
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "110",
+          "date": "2026-12-30",
+          "size": 0,
+          "downloadURL": "https://github.com/media-servers/cracker/releases/download/v1.1.0/cracker-ios-unsigned.ipa",
+          "sha256": "",
+          "localizedDescription": "iOS on-demand CastRelayServer, Bonjour discovery, silent background keep-alive, phone-side Audio/Subtitle track push, and SyncPlay Cast bridge."
+        }
+      ]
+    }
+  ]
+}

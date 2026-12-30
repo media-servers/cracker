@@ -76,6 +76,9 @@ class Go2TvHttpServer {
     @Volatile var syncPlaying: Boolean = false
     @Volatile var syncPositionSec: Double = 0.0
     @Volatile var syncUpdatedAt: Long = 0L
+    @Volatile var mediaVersion: Int = 1
+    @Volatile var subtitleVersion: Int = 1
+    @Volatile var subtitleEnabled: Boolean = false
 
     var onBrowserConnectedChanged: ((Boolean) -> Unit)? = null
     var onBrowserState: ((String) -> Unit)? = null
@@ -85,6 +88,45 @@ class Go2TvHttpServer {
         syncPlaying = playing
         syncPositionSec = if (positionSec.isFinite() && positionSec >= 0) positionSec else 0.0
         syncUpdatedAt = System.currentTimeMillis()
+    }
+
+    fun setRelayTracks(
+        audioIndex: Int?,
+        subtitleIndex: Int?,
+        subtitleUrl: String?,
+        upstreamUrlOverride: String? = null,
+    ) {
+        var changed = false
+        if (!upstreamUrlOverride.isNullOrBlank() && upstreamUrlOverride != this.upstreamUrl) {
+            this.upstreamUrl = upstreamUrlOverride
+            mediaVersion++
+            changed = true
+        } else if (audioIndex != null && !this.upstreamUrl.isNullOrBlank()) {
+            val cur = this.upstreamUrl!!
+            val updated = if (cur.contains("AudioStreamIndex=")) {
+                cur.replace(Regex("AudioStreamIndex=[^&]*"), "AudioStreamIndex=$audioIndex")
+            } else if (cur.contains("?")) {
+                "$cur&AudioStreamIndex=$audioIndex"
+            } else {
+                "$cur?AudioStreamIndex=$audioIndex"
+            }
+            if (updated != cur) {
+                this.upstreamUrl = updated
+                mediaVersion++
+                changed = true
+            }
+        }
+        val nextSubEnabled = subtitleIndex != null && !subtitleUrl.isNullOrBlank()
+        if (subtitleUrl != this.subtitleUpstreamUrl || nextSubEnabled != this.subtitleEnabled) {
+            this.subtitleUpstreamUrl = subtitleUrl
+            this.subtitleEnabled = nextSubEnabled
+            subtitleVersion++
+            changed = true
+        }
+        if (changed) {
+            syncUpdatedAt = System.currentTimeMillis()
+            recordLog("Tracks updated: mediaVer=$mediaVersion subVer=$subtitleVersion subEnabled=$subtitleEnabled")
+        }
     }
 
     val isRunning: Boolean get() = running.get() && serverSocket != null
@@ -323,9 +365,9 @@ class Go2TvHttpServer {
             ) {
                 val hasStream = !upstreamUrl.isNullOrBlank() && secret.isNotEmpty()
                 val html = if (hasStream) {
-                    val hasSub = subtitleUpstreamUrl != null || subtitleText != null
-                    val mediaPath = "/$secret/media${extensionForType(contentType)}?t=$tokenCounter"
-                    val subPath = if (hasSub) "/$secret/sub.vtt?t=$tokenCounter" else ""
+                    val hasSub = subtitleEnabled || subtitleUpstreamUrl != null || subtitleText != null
+                    val mediaPath = "/stream?v=$mediaVersion"
+                    val subPath = if (hasSub) "/subtitle.vtt?v=$subtitleVersion" else ""
                     buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)
                 } else {
                     buildNoActiveCastHtml()
@@ -351,6 +393,29 @@ class Go2TvHttpServer {
                 return
             }
 
+            // 1a. Relative /stream and /subtitle.vtt routes for minimal web player
+            if ((method == "GET" || method == "HEAD") && segments.size == 1 && segments[0] == "subtitle.vtt") {
+                serveSubtitles(out, true, method == "HEAD", remoteIp)
+                return
+            }
+            if ((method == "GET" || method == "HEAD") && segments.size == 1 && segments[0] == "stream") {
+                val upstream = upstreamUrl
+                if (upstream.isNullOrBlank()) {
+                    writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
+                    return
+                }
+                proxyUpstream(
+                    out = out,
+                    method = method,
+                    upstream = upstream,
+                    rangeHeader = headers["range"],
+                    remoteIp = remoteIp,
+                    requestHostHeader = headers["host"],
+                    isArt = false,
+                )
+                return
+            }
+
             // 1b. SyncPlay Web Relay endpoints: GET /sync/state & POST /sync/action
             if (segments.size == 2 && segments[0] == "sync" && (segments[1] == "state" || segments[1] == "action")) {
                 val corsHeaders = mapOf(
@@ -364,7 +429,7 @@ class Go2TvHttpServer {
                     return
                 }
                 if (segments[1] == "state" && (method == "GET" || method == "HEAD")) {
-                    val json = """{"playing":$syncPlaying,"positionSec":$syncPositionSec,"updatedAt":$syncUpdatedAt}"""
+                    val json = """{"playing":$syncPlaying,"positionSec":$syncPositionSec,"updatedAt":$syncUpdatedAt,"mediaVersion":$mediaVersion,"subtitleVersion":$subtitleVersion,"subtitleEnabled":$subtitleEnabled}"""
                     writeSimpleResponse(
                         out,
                         200,
@@ -911,7 +976,7 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
 <script>
 (function(){
   const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),code='$safeCode';
-  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,syncUnlockTimer=null;
+  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=1,lastSubVer=1,syncUnlockTimer=null;
   function applyRemoteSync(fn){
     isApplyingRemoteSync=true;
     clearTimeout(syncUnlockTimer);
@@ -921,9 +986,37 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
     if(isApplyingRemoteSync)return;
     fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});
   }
+  function applySubtitleTrack(enabled,subVer){
+    const old=document.getElementById('sub');if(old)old.remove();
+    if(v.textTracks){for(let i=0;i<v.textTracks.length;i++){v.textTracks[i].mode='disabled';}}
+    if(enabled){
+      const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src='/subtitle.vtt?v='+subVer;k.default=true;
+      v.appendChild(k);
+      if(v.textTracks&&v.textTracks.length>0){v.textTracks[v.textTracks.length-1].mode='showing';}
+    }
+  }
   function pollSyncState(){
     fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){
-      if(!st||!st.updatedAt||st.updatedAt<=lastSyncAt)return;
+      if(!st)return;
+      if(typeof st.subtitleVersion==='number'&&st.subtitleVersion!==lastSubVer){
+        lastSubVer=st.subtitleVersion;
+        applySubtitleTrack(!!st.subtitleEnabled,st.subtitleVersion);
+      }
+      if(typeof st.mediaVersion==='number'&&st.mediaVersion!==lastMediaVer){
+        lastMediaVer=st.mediaVersion;
+        const resumePos=(typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0);
+        const wasPlaying=!v.paused&&!v.ended;
+        applyRemoteSync(function(){
+          v.src='/stream?v='+st.mediaVersion;
+          v.addEventListener('loadedmetadata',function onMeta(){
+            v.removeEventListener('loadedmetadata',onMeta);
+            if(resumePos>0)v.currentTime=resumePos;
+            if(wasPlaying)v.play().catch(function(){});
+          });
+          v.load();
+        });
+      }
+      if(!st.updatedAt||st.updatedAt<=lastSyncAt)return;
       lastSyncAt=st.updatedAt;
       applyRemoteSync(function(){
         const curPlaying=!v.paused&&!v.ended;
