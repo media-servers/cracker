@@ -11,6 +11,7 @@ import 'package:fladder/casting/widgets/dark_remote_screen.dart';
 import 'package:fladder/casting/widgets/extended_sources_sheet.dart';
 import 'package:fladder/models/item_base_model.dart';
 import 'package:fladder/providers/api_provider.dart';
+import 'package:fladder/providers/syncplay/syncplay_provider.dart';
 import 'package:fladder/providers/user_provider.dart';
 import 'package:fladder/providers/video_player_provider.dart';
 
@@ -196,6 +197,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
   Widget build(BuildContext context) {
     final state = ref.watch(castEngineProvider);
     final notifier = ref.read(castEngineProvider.notifier);
+    final syncPlayState = ref.watch(syncPlayProvider);
     final theme = Theme.of(context);
     final title = widget.item?.name ?? 'Cracker Stream';
     final batteryBanner = _buildBatteryBanner(context, state, notifier);
@@ -233,6 +235,15 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                   Expanded(
                     child: Text(title, style: theme.textTheme.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
+                  if (syncPlayState.isInGroup) ...[
+                    _badge(
+                      context,
+                      'SyncPlay Active',
+                      theme.colorScheme.primaryContainer,
+                      theme.colorScheme.onPrimaryContainer,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Chip(
                     visualDensity: VisualDensity.compact,
                     label: Text(state.isRunning ? 'Relay Ready' : 'Idle'),

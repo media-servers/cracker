@@ -1,0 +1,599 @@
+import Foundation
+import Network
+import UIKit
+import Darwin
+
+/// On-demand iOS HTTP media relay, Bonjour advertiser/browser, and SyncPlay bridge
+/// using Apple's native `Network.framework` (`NWListener` / `NWBrowser`).
+final class CastRelayServer {
+    static let shared = CastRelayServer()
+
+    private let queue = DispatchQueue(label: "com.cheesy.cracker.castrelay", qos: .userInitiated)
+    private var listener: NWListener?
+    private var boundPort: UInt16 = 0
+    private var boundIp: String?
+    private var resolvedMdnsName: String?
+
+    private var upstreamUrl: String?
+    private var subtitleUpstreamUrl: String?
+    private var mediaTitle: String = "Cracker Stream"
+    private var contentType: String = "video/mp4"
+
+    private var syncPlaying: Bool = false
+    private var syncPositionSec: Double = 0
+    private var syncUpdatedAt: Int64 = 0
+
+    var onSyncAction: ((String) -> Void)?
+    var onBrowserConnectedChanged: ((Bool) -> Void)?
+
+    private init() {}
+
+    var isRunning: Bool { listener != nil }
+
+    func startOrUpdate(
+        upstreamUrl: String,
+        title: String?,
+        subtitleUpstreamUrl: String?,
+        completion: @escaping (Result<[String: Any?], Error>) -> Void
+    ) {
+        queue.async {
+            self.upstreamUrl = upstreamUrl
+            if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                self.mediaTitle = t
+            }
+            self.subtitleUpstreamUrl = subtitleUpstreamUrl
+            self.contentType = self.inferContentType(upstreamUrl)
+
+            if self.listener != nil && self.boundPort > 0, let ip = self.boundIp {
+                completion(.success(self.buildResponseMap(ip: ip, port: self.boundPort)))
+                return
+            }
+
+            guard let wifiIp = self.getWifiIpv4Address() else {
+                completion(.failure(NSError(
+                    domain: "CastRelayServer",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "No Wi-Fi (en0) IPv4 address found"]
+                )))
+                return
+            }
+
+            self.bindFirstFreePort(lanIp: wifiIp, startPort: 3500, endPort: 4499) { result in
+                switch result {
+                case .success(let port):
+                    self.boundIp = wifiIp
+                    self.boundPort = port
+                    DispatchQueue.main.async {
+                        UIApplication.shared.isIdleTimerDisabled = true
+                    }
+                    completion(.success(self.buildResponseMap(ip: wifiIp, port: port)))
+                case .failure(let err):
+                    completion(.failure(err))
+                }
+            }
+        }
+    }
+
+    func setStreamUrl(upstreamUrl: String, title: String?, subtitleUpstreamUrl: String?) {
+        queue.async {
+            self.upstreamUrl = upstreamUrl
+            if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                self.mediaTitle = t
+            }
+            self.subtitleUpstreamUrl = subtitleUpstreamUrl
+            self.contentType = self.inferContentType(upstreamUrl)
+        }
+    }
+
+    func updateSyncState(playing: Bool, positionSec: Double) {
+        queue.async {
+            self.syncPlaying = playing
+            self.syncPositionSec = positionSec.isFinite && positionSec >= 0 ? positionSec : 0
+            self.syncUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.listener?.cancel()
+            self.listener = nil
+            self.boundPort = 0
+            self.boundIp = nil
+            self.resolvedMdnsName = nil
+            self.upstreamUrl = nil
+            self.subtitleUpstreamUrl = nil
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
+    }
+
+    func getNetworkInfo() -> [String: Any?] {
+        return [
+            "wifiLanIp": getWifiIpv4Address(),
+            "boundPort": boundPort > 0 ? Int(boundPort) : nil,
+            "mdnsName": resolvedMdnsName,
+        ]
+    }
+
+    // MARK: - Bonjour Discovery (Cast / AirPlay)
+
+    func scanBonjour(
+        serviceType: String,
+        timeoutMs: Int,
+        completion: @escaping ([[String: Any?]]) -> Void
+    ) {
+        let cleanType = serviceType.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let descriptor = NWBrowser.Descriptor.bonjour(type: cleanType, domain: "local.")
+        let params = NWParameters()
+        params.includePeerToPeer = false
+        let browser = NWBrowser(for: descriptor, using: params)
+        var results: [String: [String: Any?]] = [:]
+        let lock = NSLock()
+
+        browser.browseResultsChangedHandler = { browseResults, _ in
+            for item in browseResults {
+                if case let .service(name, type, domain, _) = item.endpoint {
+                    let conn = NWConnection(to: item.endpoint, using: .tcp)
+                    conn.stateUpdateHandler = { state in
+                        if case .ready = state {
+                            if let path = conn.currentPath,
+                               let remote = path.remoteEndpoint,
+                               case let .hostPort(host, port) = remote {
+                                let hostStr = "\(host)".components(separatedBy: "%").first ?? ""
+                                if !hostStr.isEmpty {
+                                    let entry: [String: Any?] = [
+                                        "name": name,
+                                        "host": hostStr,
+                                        "port": Int(port.rawValue),
+                                        "model": nil,
+                                        "serviceType": "\(type).\(domain)",
+                                    ]
+                                    lock.lock()
+                                    results["\(hostStr):\(port.rawValue)"] = entry
+                                    lock.unlock()
+                                }
+                            }
+                            conn.cancel()
+                        } else if case .failed = state {
+                            conn.cancel()
+                        }
+                    }
+                    conn.start(queue: self.queue)
+                }
+            }
+        }
+
+        browser.start(queue: queue)
+        let delay = Double(max(1000, min(timeoutMs, 8000))) / 1000.0
+        queue.asyncAfter(deadline: .now() + delay) {
+            browser.cancel()
+            lock.lock()
+            let list = Array(results.values)
+            lock.unlock()
+            completion(list)
+        }
+    }
+
+    // MARK: - NWListener Port Binding & Bonjour Registration
+
+    private func bindFirstFreePort(
+        lanIp: String,
+        startPort: UInt16,
+        endPort: UInt16,
+        completion: @escaping (Result<UInt16, Error>) -> Void
+    ) {
+        tryBindPort(port: startPort, endPort: endPort, completion: completion)
+    }
+
+    private func tryBindPort(
+        port: UInt16,
+        endPort: UInt16,
+        completion: @escaping (Result<UInt16, Error>) -> Void
+    ) {
+        if port > endPort {
+            completion(.failure(NSError(
+                domain: "CastRelayServer",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "No free TCP port in 3500-4499"]
+            )))
+            return
+        }
+
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            tryBindPort(port: port + 1, endPort: endPort, completion: completion)
+            return
+        }
+
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            let newListener = try NWListener(using: params, on: nwPort)
+            newListener.service = NWListener.Service(name: "cracker", type: "_http._tcp")
+
+            var completed = false
+            newListener.serviceRegistrationUpdateHandler = { [weak self] change in
+                if case let .add(endpoint) = change,
+                   case let .service(name, _, _, _) = endpoint {
+                    let slug = name
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                        .replacingOccurrences(of: "[^a-z0-9-]+", with: "-", options: .regularExpression)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                    self?.resolvedMdnsName = slug.isEmpty ? "cracker" : slug
+                }
+            }
+
+            newListener.stateUpdateHandler = { [weak self] state in
+                guard let self = self else { return }
+                switch state {
+                case .ready:
+                    if !completed {
+                        completed = true
+                        self.listener = newListener
+                        completion(.success(port))
+                    }
+                case .failed:
+                    newListener.cancel()
+                    if !completed {
+                        completed = true
+                        self.tryBindPort(port: port + 1, endPort: endPort, completion: completion)
+                    }
+                default:
+                    break
+                }
+            }
+
+            newListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            newListener.start(queue: queue)
+        } catch {
+            tryBindPort(port: port + 1, endPort: endPort, completion: completion)
+        }
+    }
+
+    private func buildResponseMap(ip: String, port: UInt16) -> [String: Any?] {
+        let baseUrl = "http://\(ip):\(port)"
+        let mdnsHost = resolvedMdnsName ?? "cracker"
+        let mdnsUrl = "http://\(mdnsHost).local:\(port)"
+        return [
+            "mediaUrl": "\(baseUrl)/stream",
+            "vttUrl": subtitleUpstreamUrl != null ? "\(baseUrl)/sub.vtt" : nil,
+            "srtUrl": subtitleUpstreamUrl != null ? "\(baseUrl)/sub.srt" : nil,
+            "artUrl": nil,
+            "browserUrl": baseUrl,
+            "mdnsName": mdnsHost,
+            "mdnsUrl": mdnsUrl,
+            "browserCode": "",
+            "contentType": contentType,
+            "boundIp": ip,
+            "boundPort": Int(port),
+        ]
+    }
+
+    // MARK: - HTTP Connection & Request Handling
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        readHttpRequest(connection: connection, buffer: Data())
+    }
+
+    private func readHttpRequest(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+            guard let self = self else {
+                connection.cancel()
+                return
+            }
+            if let error = error {
+                _ = error
+                connection.cancel()
+                return
+            }
+            var acc = buffer
+            if let chunk = data {
+                acc.append(chunk)
+            }
+            let separator = Data("\r\n\r\n".utf8)
+            if let range = acc.range(of: separator) {
+                let headerData = acc.subdata(in: 0..<range.lowerBound)
+                let bodyStart = range.upperBound
+                let headerText = String(data: headerData, encoding: .utf8) ?? ""
+                let lines = headerText.components(separatedBy: "\r\n")
+                guard let requestLine = lines.first else {
+                    connection.cancel()
+                    return
+                }
+                let parts = requestLine.split(separator: " ")
+                guard parts.count >= 2 else {
+                    connection.cancel()
+                    return
+                }
+                let method = String(parts[0]).uppercased()
+                let rawTarget = String(parts[1])
+                var headers: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    if let idx = line.firstIndex(of: ":") {
+                        let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                        let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                        headers[k] = v
+                    }
+                }
+                let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+                let alreadyBody = acc.subdata(in: bodyStart..<acc.count)
+                if contentLength > 0 && alreadyBody.count < contentLength && !isComplete {
+                    self.readRemainingBody(
+                        connection: connection,
+                        method: method,
+                        rawTarget: rawTarget,
+                        headers: headers,
+                        body: alreadyBody,
+                        expectedLength: contentLength
+                    )
+                } else {
+                    self.routeRequest(
+                        connection: connection,
+                        method: method,
+                        rawTarget: rawTarget,
+                        headers: headers,
+                        body: alreadyBody
+                    )
+                }
+            } else if isComplete || acc.count > 65536 {
+                connection.cancel()
+            } else {
+                self.readHttpRequest(connection: connection, buffer: acc)
+            }
+        }
+    }
+
+    private func readRemainingBody(
+        connection: NWConnection,
+        method: String,
+        rawTarget: String,
+        headers: [String: String],
+        body: Data,
+        expectedLength: Int
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, _ in
+            guard let self = self else {
+                connection.cancel()
+                return
+            }
+            var acc = body
+            if let chunk = data {
+                acc.append(chunk)
+            }
+            if acc.count >= expectedLength || isComplete {
+                self.routeRequest(connection: connection, method: method, rawTarget: rawTarget, headers: headers, body: acc)
+            } else {
+                self.readRemainingBody(connection: connection, method: method, rawTarget: rawTarget, headers: headers, body: acc, expectedLength: expectedLength)
+            }
+        }
+    }
+
+    private func routeRequest(
+        connection: NWConnection,
+        method: String,
+        rawTarget: String,
+        headers: [String: String],
+        body: Data
+    ) {
+        let path = rawTarget.split(separator: "?").first.map(String.init) ?? "/"
+
+        if method == "OPTIONS" {
+            sendSimple(connection: connection, status: "204 No Content", contentType: "text/plain", body: Data())
+            return
+        }
+
+        if path == "/ping" && (method == "GET" || method == "HEAD") {
+            sendSimple(connection: connection, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data("pong".utf8), headOnly: method == "HEAD")
+            return
+        }
+
+        if path == "/sync/state" && (method == "GET" || method == "HEAD") {
+            let json = "{\"playing\":\(syncPlaying),\"positionSec\":\(syncPositionSec),\"updatedAt\":\(syncUpdatedAt)}"
+            sendSimple(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: Data(json.utf8), headOnly: method == "HEAD")
+            return
+        }
+
+        if path == "/sync/action" && method == "POST" {
+            if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let type = obj["type"] as? String,
+               ["play", "pause", "seek"].contains(type) {
+                let pos = (obj["positionSec"] as? NSNumber)?.doubleValue ?? syncPositionSec
+                let playing = type == "play" ? true : (type == "pause" ? false : syncPlaying)
+                updateSyncState(playing: playing, positionSec: pos)
+                let payload = "{\"type\":\"\(type)\",\"positionSec\":\(pos)}"
+                DispatchQueue.main.async {
+                    self.onSyncAction?(payload)
+                }
+            }
+            sendSimple(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: Data("{\"ok\":true}".utf8))
+            return
+        }
+
+        if (path == "/" || path.hasPrefix("/r/")) && (method == "GET" || method == "HEAD") {
+            let html = (upstreamUrl?.isEmpty == false)
+                ? buildPlayerHtml(title: mediaTitle, hasSub: subtitleUpstreamUrl != nil)
+                : buildNoActiveCastHtml()
+            sendSimple(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8), headOnly: method == "HEAD")
+            return
+        }
+
+        if path == "/stream" && (method == "GET" || method == "HEAD") {
+            proxyStream(connection: connection, method: method, rangeHeader: headers["range"])
+            return
+        }
+
+        if (path == "/sub.vtt" || path == "/sub.srt") && (method == "GET" || method == "HEAD") {
+            proxySubtitle(connection: connection, asVtt: path == "/sub.vtt", headOnly: method == "HEAD")
+            return
+        }
+
+        sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+    }
+
+    private func proxyStream(connection: NWConnection, method: String, rangeHeader: String?) {
+        guard let raw = upstreamUrl, let url = URL(string: raw) else {
+            sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No active stream".utf8))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if let r = rangeHeader {
+            req.setValue(r, forHTTPHeaderField: "Range")
+        }
+
+        let task = URLSession.shared.dataTask(with: req) { data, response, error in
+            guard let http = response as? HTTPURLResponse, error == nil else {
+                self.sendSimple(connection: connection, status: "502 Bad Gateway", contentType: "text/plain", body: Data("Upstream error".utf8))
+                return
+            }
+            let statusLine = http.statusCode == 206 ? "206 Partial Content" : "\(http.statusCode) OK"
+            let mime = http.value(forHTTPHeaderField: "Content-Type") ?? self.contentType
+            let payload = method == "HEAD" ? Data() : (data ?? Data())
+            var extra: [String: String] = ["Accept-Ranges": "bytes"]
+            if let cr = http.value(forHTTPHeaderField: "Content-Range") {
+                extra["Content-Range"] = cr
+            }
+            if let cl = http.value(forHTTPHeaderField: "Content-Length"), method == "HEAD" {
+                extra["Content-Length"] = cl
+            }
+            self.sendSimple(
+                connection: connection,
+                status: statusLine,
+                contentType: mime,
+                body: payload,
+                headOnly: method == "HEAD",
+                extraHeaders: extra
+            )
+        }
+        task.resume()
+    }
+
+    private func proxySubtitle(connection: NWConnection, asVtt: Bool, headOnly: Bool) {
+        guard let raw = subtitleUpstreamUrl, let url = URL(string: raw) else {
+            sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No subtitle".utf8))
+            return
+        }
+        URLSession.shared.dataTask(with: url) { data, _, error in
+            guard let data = data, error == nil else {
+                self.sendSimple(connection: connection, status: "502 Bad Gateway", contentType: "text/plain", body: Data("Subtitle fetch failed".utf8))
+                return
+            }
+            var text = String(data: data, encoding: .utf8) ?? ""
+            if asVtt && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT") {
+                let converted = text
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: #"(\d{2}:\d{2}:\d{2}),(\d{3})"#, with: "$1.$2", options: .regularExpression)
+                text = "WEBVTT\n\n\(converted)"
+            }
+            let mime = asVtt ? "text/vtt; charset=utf-8" : "application/x-subrip; charset=utf-8"
+            self.sendSimple(connection: connection, status: "200 OK", contentType: mime, body: Data(text.utf8), headOnly: headOnly)
+        }.resume()
+    }
+
+    private func sendSimple(
+        connection: NWConnection,
+        status: String,
+        contentType: String,
+        body: Data,
+        headOnly: Bool = false,
+        extraHeaders: [String: String] = [:]
+    ) {
+        var header = "HTTP/1.1 \(status)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        if extraHeaders["Content-Length"] == nil {
+            header += "Content-Length: \(body.count)\r\n"
+        }
+        header += "Access-Control-Allow-Origin: *\r\n"
+        header += "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n"
+        header += "Access-Control-Allow-Headers: *, Range, Content-Type\r\n"
+        header += "Cache-Control: no-store\r\n"
+        header += "Connection: close\r\n"
+        for (k, v) in extraHeaders {
+            header += "\(k): \(v)\r\n"
+        }
+        header += "\r\n"
+
+        var packet = Data(header.utf8)
+        if !headOnly && !body.isEmpty {
+            packet.append(body)
+        }
+        connection.send(content: packet, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    // MARK: - Helpers
+
+    private func getWifiIpv4Address() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let addr = current.pointee.ifa_addr.pointee
+            let name = String(cString: current.pointee.ifa_name)
+            if (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING),
+               (flags & IFF_LOOPBACK) == 0,
+               addr.sa_family == UInt8(AF_INET),
+               name == "en0" {
+                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                getnameinfo(
+                    current.pointee.ifa_addr,
+                    socklen_t(addr.sa_len),
+                    &hostname,
+                    socklen_t(hostname.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                let ip = String(cString: hostname)
+                if !ip.isEmpty && !ip.hasPrefix("169.254.") {
+                    return ip
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return nil
+    }
+
+    private func inferContentType(_ url: String) -> String {
+        let lower = url.lowercased()
+        if lower.contains(".m3u8") { return "application/vnd.apple.mpegurl" }
+        if lower.contains(".mkv") { return "video/x-matroska" }
+        if lower.contains(".webm") { return "video/webm" }
+        if lower.contains(".mp3") { return "audio/mpeg" }
+        if lower.contains(".flac") { return "audio/flac" }
+        return "video/mp4"
+    }
+
+    private func buildNoActiveCastHtml() -> String {
+        return """
+        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Cracker Receiver</title><style>html,body{margin:0;height:100%;background:#000;color:#9ca3af;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;text-align:center}h1{color:#fff;margin:0 0 8px;font-size:20px}p{margin:0;font-size:14px}</style>
+        </head><body><div><h1>Cracker</h1><p>No active cast</p></div></body></html>
+        """
+    }
+
+    private func buildPlayerHtml(title: String, hasSub: Bool) -> String {
+        let safeTitle = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let track = hasSub ? "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" src=\"/sub.vtt\" default>" : ""
+        return """
+        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>\(safeTitle) — Cracker</title>
+        <style>*{box-sizing:border-box;margin:0;padding:0}html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}#wrap{display:flex;flex-direction:column;height:100%}#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}</style>
+        </head><body><div id="wrap"><div id="bar"><span id="title">\(safeTitle)</span><button id="fs" type="button">Fullscreen</button></div>
+        <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="/stream">\(track)</video></div>
+        <script>(function(){const v=document.getElementById('v'),f=document.getElementById('fs');let isApplyingRemoteSync=false,lastSyncAt=0,t=null;function apply(fn){isApplyingRemoteSync=true;clearTimeout(t);try{fn();}finally{t=setTimeout(function(){isApplyingRemoteSync=false;},350);}}function post(type){if(isApplyingRemoteSync)return;fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});}function poll(){fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st||!st.updatedAt||st.updatedAt<=lastSyncAt)return;lastSyncAt=st.updatedAt;apply(function(){const cur=!v.paused&&!v.ended;if(typeof st.playing==='boolean'&&st.playing!==cur){if(st.playing)v.play().catch(function(){});else v.pause();}if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)&&Math.abs((v.currentTime||0)-st.positionSec)>1.5){v.currentTime=Math.max(0,st.positionSec);}});}).catch(function(){});}f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});['play','pause','seeked'].forEach(function(e){v.addEventListener(e,function(){post(e==='seeked'?'seek':e);});});setInterval(poll,1000);})();</script>
+        </body></html>
+        """
+    }
+}

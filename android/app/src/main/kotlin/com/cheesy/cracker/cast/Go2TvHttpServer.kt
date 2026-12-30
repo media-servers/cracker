@@ -73,9 +73,19 @@ class Go2TvHttpServer {
         private set
     @Volatile var allowTailscalePeers: Boolean = false
     @Volatile private var tokenCounter: Int = 0
+    @Volatile var syncPlaying: Boolean = false
+    @Volatile var syncPositionSec: Double = 0.0
+    @Volatile var syncUpdatedAt: Long = 0L
 
     var onBrowserConnectedChanged: ((Boolean) -> Unit)? = null
     var onBrowserState: ((String) -> Unit)? = null
+    var onSyncAction: ((String) -> Unit)? = null
+
+    fun updateSyncState(playing: Boolean, positionSec: Double) {
+        syncPlaying = playing
+        syncPositionSec = if (positionSec.isFinite() && positionSec >= 0) positionSec else 0.0
+        syncUpdatedAt = System.currentTimeMillis()
+    }
 
     val isRunning: Boolean get() = running.get() && serverSocket != null
     val hasBrowserClient: Boolean get() = wsClients.isNotEmpty()
@@ -339,6 +349,65 @@ class Go2TvHttpServer {
                 recordLog("$method /ping from $remoteIp -> 200")
                 writeSimpleResponse(out, 200, "text/plain; charset=utf-8", body, headOnly = method == "HEAD")
                 return
+            }
+
+            // 1b. SyncPlay Web Relay endpoints: GET /sync/state & POST /sync/action
+            if (segments.size == 2 && segments[0] == "sync" && (segments[1] == "state" || segments[1] == "action")) {
+                val corsHeaders = mapOf(
+                    "Cache-Control" to "no-store",
+                    "Access-Control-Allow-Origin" to "*",
+                    "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers" to "Content-Type",
+                )
+                if (method == "OPTIONS") {
+                    writeSimpleResponse(out, 204, "text/plain", ByteArray(0), headOnly = true, extraHeaders = corsHeaders)
+                    return
+                }
+                if (segments[1] == "state" && (method == "GET" || method == "HEAD")) {
+                    val json = """{"playing":$syncPlaying,"positionSec":$syncPositionSec,"updatedAt":$syncUpdatedAt}"""
+                    writeSimpleResponse(
+                        out,
+                        200,
+                        "application/json; charset=utf-8",
+                        json.toByteArray(StandardCharsets.UTF_8),
+                        headOnly = method == "HEAD",
+                        extraHeaders = corsHeaders,
+                    )
+                    return
+                }
+                if (segments[1] == "action" && method == "POST") {
+                    val contentLen = (headers["content-length"]?.trim()?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                    val bodyBuf = ByteArray(contentLen)
+                    var readTotal = 0
+                    while (readTotal < contentLen) {
+                        val n = input.read(bodyBuf, readTotal, contentLen - readTotal)
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                    val bodyStr = String(bodyBuf, 0, readTotal, StandardCharsets.UTF_8)
+                    val typeMatch = Regex("\"type\"\\s*:\\s*\"(play|pause|seek)\"").find(bodyStr)
+                    val posMatch = Regex("\"positionSec\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)").find(bodyStr)
+                    val actionType = typeMatch?.groupValues?.getOrNull(1)
+                    val posSec = posMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: syncPositionSec
+                    if (actionType != null) {
+                        val playing = when (actionType) {
+                            "play" -> true
+                            "pause" -> false
+                            else -> syncPlaying
+                        }
+                        updateSyncState(playing, posSec)
+                        onSyncAction?.invoke("""{"type":"$actionType","positionSec":$posSec}""")
+                        recordLog("POST /sync/action ($actionType @ $posSec) from $remoteIp -> 200")
+                    }
+                    writeSimpleResponse(
+                        out,
+                        200,
+                        "application/json; charset=utf-8",
+                        """{"ok":true}""".toByteArray(StandardCharsets.UTF_8),
+                        extraHeaders = corsHeaders,
+                    )
+                    return
+                }
             }
 
             // 2. WebSocket remote sync: GET /ws
@@ -842,7 +911,33 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
 <script>
 (function(){
   const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),code='$safeCode';
-  let ws=null,rt=null,buf=false;
+  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,syncUnlockTimer=null;
+  function applyRemoteSync(fn){
+    isApplyingRemoteSync=true;
+    clearTimeout(syncUnlockTimer);
+    try{fn();}finally{syncUnlockTimer=setTimeout(function(){isApplyingRemoteSync=false;},350);}
+  }
+  function postSyncAction(type){
+    if(isApplyingRemoteSync)return;
+    fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});
+  }
+  function pollSyncState(){
+    fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){
+      if(!st||!st.updatedAt||st.updatedAt<=lastSyncAt)return;
+      lastSyncAt=st.updatedAt;
+      applyRemoteSync(function(){
+        const curPlaying=!v.paused&&!v.ended;
+        if(typeof st.playing==='boolean'&&st.playing!==curPlaying){
+          if(st.playing)v.play().catch(function(){});else v.pause();
+        }
+        if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)){
+          if(Math.abs((v.currentTime||0)-st.positionSec)>1.5){
+            v.currentTime=Math.max(0,st.positionSec);
+          }
+        }
+      });
+    }).catch(function(){});
+  }
   f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});
   function sendState(){if(!ws||ws.readyState!==1)return;try{ws.send(JSON.stringify({position:Number.isFinite(v.currentTime)?v.currentTime:0,duration:Number.isFinite(v.duration)?v.duration:0,isPlaying:!v.paused&&!v.ended,buffering:buf,volume:Number.isFinite(v.volume)?v.volume:1,muted:v.muted}));}catch(_){}}
   function setSt(x,ok){s.textContent=x;s.className=ok?'ok':'';}
@@ -856,30 +951,38 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
     ws.onmessage=function(ev){
       let m;try{m=JSON.parse(ev.data);}catch(_){return;}
       if(!m||!m.cmd)return;
-      switch(m.cmd){
-        case 'play':v.play().catch(function(){});break;
-        case 'pause':v.pause();break;
-        case 'seek':if(typeof m.value==='number'&&Number.isFinite(m.value))v.currentTime=Math.max(0,m.value);break;
-        case 'volume':if(typeof m.value==='number'&&Number.isFinite(m.value)){v.volume=Math.max(0,Math.min(1,m.value));v.muted=v.volume===0;}break;
-        case 'mute':v.muted=!!m.value;break;
-        case 'stop':v.pause();v.currentTime=0;break;
-        case 'load':
-          if(m.title){t.textContent=m.title;document.title=m.title+' — Cracker Receiver';}
-          if(m.url){
-            v.src=m.url;
-            const o=document.getElementById('sub');if(o)o.remove();
-            if(m.subtitleUrl){const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src=m.subtitleUrl;k.default=true;v.appendChild(k);}
-            v.load();v.play().catch(function(){});
-          }
-          break;
-      }
+      applyRemoteSync(function(){
+        switch(m.cmd){
+          case 'play':v.play().catch(function(){});break;
+          case 'pause':v.pause();break;
+          case 'seek':if(typeof m.value==='number'&&Number.isFinite(m.value))v.currentTime=Math.max(0,m.value);break;
+          case 'volume':if(typeof m.value==='number'&&Number.isFinite(m.value)){v.volume=Math.max(0,Math.min(1,m.value));v.muted=v.volume===0;}break;
+          case 'mute':v.muted=!!m.value;break;
+          case 'stop':v.pause();v.currentTime=0;break;
+          case 'load':
+            if(m.title){t.textContent=m.title;document.title=m.title+' — Cracker Receiver';}
+            if(m.url){
+              v.src=m.url;
+              const o=document.getElementById('sub');if(o)o.remove();
+              if(m.subtitleUrl){const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src=m.subtitleUrl;k.default=true;v.appendChild(k);}
+              v.load();v.play().catch(function(){});
+            }
+            break;
+        }
+      });
       sendState();
     };
   }
-  ['play','pause','ended','seeked','seeking','volumechange','loadedmetadata'].forEach(function(e){v.addEventListener(e,function(){if(e==='play'||e==='seeked')buf=false;sendState();});});
+  ['play','pause','ended','seeked','seeking','volumechange','loadedmetadata'].forEach(function(e){
+    v.addEventListener(e,function(){
+      if(e==='play'||e==='seeked')buf=false;
+      if(e==='play'||e==='pause'||e==='seeked')postSyncAction(e==='seeked'?'seek':e);
+      sendState();
+    });
+  });
   v.addEventListener('waiting',function(){buf=true;sendState();});
   v.addEventListener('playing',function(){buf=false;sendState();});
-  setInterval(sendState,1000);connect();
+  setInterval(sendState,1000);setInterval(pollSyncState,1000);connect();
 })();
 </script>
 </body>

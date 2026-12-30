@@ -93,6 +93,11 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 castDiscoveryChannel.invokeMethod("onBrowserState", rawJson)
             }
         }
+        go2TvHttpServer.onSyncAction = { rawJson ->
+            runOnUiThread {
+                castDiscoveryChannel.invokeMethod("onSyncAction", rawJson)
+            }
+        }
         com.cheesy.cracker.player.ExternalPlaybackService.castActionListener = { action ->
             runOnUiThread {
                 castDiscoveryChannel.invokeMethod("onCastNotificationAction", action)
@@ -180,6 +185,13 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                         go2TvHttpServer.stop()
                         runOnUiThread { result.success(true) }
                     }
+                }
+
+                "updateSyncState" -> {
+                    val playing = call.argument<Boolean>("playing") ?: false
+                    val positionSec = call.argument<Double>("positionSec") ?: 0.0
+                    go2TvHttpServer.updateSyncState(playing, positionSec)
+                    result.success(true)
                 }
 
                 "sendBrowserCommand" -> {

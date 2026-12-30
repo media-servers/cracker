@@ -50,7 +50,7 @@
 		<key>UIApplicationSceneManifest</key>
 		<dict>
 			<key>UIApplicationSupportsMultipleScenes</key>
-			<false/>
+			<true/>
 			<key>UISceneConfigurations</key>
 			<dict>
 				<key>UIWindowSceneSessionRoleApplication</key>
@@ -66,8 +66,29 @@
 						<string>Main</string>
 					</dict>
 				</array>
+				<key>UIWindowSceneSessionRoleExternalDisplay</key>
+				<array>
+					<dict>
+						<key>UISceneClassName</key>
+						<string>UIWindowScene</string>
+						<key>UISceneDelegateClassName</key>
+						<string>$(PRODUCT_MODULE_NAME).ExternalDisplaySceneDelegate</string>
+						<key>UISceneConfigurationName</key>
+						<string>ExternalDisplay</string>
+					</dict>
+				</array>
 			</dict>
 		</dict>
+
+		<key>NSLocalNetworkUsageDescription</key>
+		<string>Cracker uses the local network to discover Cast, DLNA, and AirPlay receivers and serve the local web relay on Wi-Fi.</string>
+		<key>NSBonjourServices</key>
+		<array>
+			<string>_http._tcp</string>
+			<string>_googlecast._tcp</string>
+			<string>_airplay._tcp</string>
+			<string>_raop._tcp</string>
+		</array>
 
 		<key>UIBackgroundModes</key>
 		<array>

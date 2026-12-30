@@ -4,12 +4,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import 'package:fladder/casting/models/cast_models.dart';
 import 'package:fladder/casting/protocols/airplay_client.dart';
 import 'package:fladder/casting/protocols/dlna_av_transport.dart';
 import 'package:fladder/providers/cast/cast_v2_client.dart';
+import 'package:fladder/providers/syncplay/syncplay_provider.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 class CastEngineState {
@@ -163,11 +165,11 @@ class CastEngineState {
 }
 
 final castEngineProvider = StateNotifierProvider<CastEngineNotifier, CastEngineState>((ref) {
-  return CastEngineNotifier();
+  return CastEngineNotifier(ref);
 });
 
 class CastEngineNotifier extends StateNotifier<CastEngineState> {
-  CastEngineNotifier() : super(const CastEngineState()) {
+  CastEngineNotifier(this.ref) : super(const CastEngineState()) {
     _castClient.onPlayerStateChanged = (ps) {
       if (mounted) state = state.copyWith(playerState: ps);
     };
@@ -187,7 +189,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       }
     };
 
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && !Platform.isIOS) {
       _desktopFallbackProxy.onBrowserConnectedChanged = _handleBrowserConnected;
       _desktopFallbackProxy.onBrowserState = _handleBrowserStateMap;
     } else {
@@ -211,9 +213,80 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
               } catch (_) {}
             }
             break;
+          case 'onSyncAction':
+            final raw = call.arguments as String?;
+            if (raw != null) {
+              try {
+                final map = jsonDecode(raw);
+                if (map is Map<String, dynamic>) {
+                  final type = map['type']?.toString();
+                  final posSec = (map['positionSec'] as num?)?.toDouble() ?? state.positionSec;
+                  if (ref.read(syncPlayProvider).isInGroup) {
+                    final sp = ref.read(syncPlayProvider.notifier);
+                    if (type == 'play') {
+                      unawaited(sp.requestPlay());
+                    } else if (type == 'pause') {
+                      unawaited(sp.requestPause());
+                    } else if (type == 'seek') {
+                      unawaited(sp.requestSeek((posSec * 10000000).round()));
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+            break;
         }
       });
-      unawaited(checkBatteryOptimization());
+      if (Platform.isAndroid) {
+        unawaited(checkBatteryOptimization());
+      }
+    }
+  }
+
+  final Ref ref;
+
+  Future<void> _pushSyncState({required bool playing, required double positionSec}) async {
+    if ((!Platform.isAndroid && !Platform.isIOS) || !state.isRunning) return;
+    try {
+      await _channel.invokeMethod('updateSyncState', {
+        'playing': playing,
+        'positionSec': positionSec,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> syncFromGroup({required String command, double? positionSec}) async {
+    if (!state.casting && !state.browserConnected && !state.isRunning) return;
+    final targetPos = positionSec ?? state.positionSec;
+    switch (command) {
+      case 'play':
+        if (state.playerState != 'PLAYING') {
+          await play();
+        }
+        if (positionSec != null && (state.positionSec - positionSec).abs() > 2.5) {
+          await seek(positionSec);
+        }
+        await _pushSyncState(playing: true, positionSec: targetPos);
+        break;
+      case 'pause':
+        if (state.playerState != 'PAUSED') {
+          await pause();
+        }
+        if (positionSec != null && (state.positionSec - positionSec).abs() > 2.5) {
+          await seek(positionSec);
+        }
+        await _pushSyncState(playing: false, positionSec: targetPos);
+        break;
+      case 'seek':
+        if (positionSec != null && (state.positionSec - positionSec).abs() > 2.5) {
+          await seek(positionSec);
+        }
+        await _pushSyncState(playing: state.playerState == 'PLAYING', positionSec: targetPos);
+        break;
+      case 'stop':
+        await pause();
+        await _pushSyncState(playing: false, positionSec: 0);
+        break;
     }
   }
 
@@ -458,12 +531,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       state = state.copyWith(devices: list);
     }
 
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       final timeoutMs = timeout.inMilliseconds;
-      final ssdpFuture = _channel.invokeListMethod<dynamic>('scanSsdpOnWifi', {
-        'targets': ssdpTargets,
-        'timeoutMs': timeoutMs,
-      }).then((items) {
+      final ssdpFuture = Platform.isAndroid
+          ? _channel.invokeListMethod<dynamic>('scanSsdpOnWifi', {
+              'targets': ssdpTargets,
+              'timeoutMs': timeoutMs,
+            }).then((items) {
         if (items == null) return;
         for (final item in items) {
           if (item is! Map) continue;
@@ -489,7 +563,8 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         }
       }).catchError((Object e) {
         debugPrint('[Go2Tv] SSDP scan error: $e');
-      });
+      })
+          : Future<void>.value();
 
       final castFuture = _channel.invokeListMethod<dynamic>('scanNsdOnWifi', {
         'timeoutMs': timeoutMs,
@@ -610,7 +685,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     state = state.copyWith(loading: true, clearError: true);
 
     try {
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isIOS) {
         final res = await _channel.invokeMapMethod<String, dynamic>('startGo2TvServer', {
           'upstreamUrl': effectiveUpstream,
           'title': _activeTitle,
@@ -960,7 +1035,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   Future<void> stopAll() async {
     await disconnect();
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         await _channel.invokeMethod<bool>('stopGo2TvServer');
       } catch (_) {}
@@ -1164,7 +1239,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> _sendBrowserCmd(String cmd, {double? value}) async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         await _channel.invokeMethod('sendBrowserCommand', {'cmd': cmd, 'value': value});
       } catch (_) {}

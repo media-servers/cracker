@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import 'package:fladder/casting/cast_engine_provider.dart';
 import 'package:fladder/jellyfin/jellyfin_open_api.swagger.dart';
 import 'package:fladder/models/syncplay/syncplay_models.dart';
 import 'package:fladder/providers/api_provider.dart';
@@ -32,6 +33,11 @@ class SyncPlayNotifier extends StateNotifier<SyncPlayState> {
       ref.read(syncPlayPingMsProvider.notifier).state = _timeSync.ping.inMilliseconds;
     };
 
+    bool isCastActive() {
+      final cs = ref.read(castEngineProvider);
+      return cs.casting || cs.browserConnected;
+    }
+
     _commandHandler = SyncPlayCommandHandler(
       timeSync: () => _timeSync,
       onStateUpdate: (updater) {
@@ -43,13 +49,67 @@ class SyncPlayNotifier extends StateNotifier<SyncPlayState> {
         }
       },
     )
-      ..onPlay = (() async => ref.read(videoPlayerProvider).play())
-      ..onPause = (() async => ref.read(videoPlayerProvider).pause())
-      ..onStop = (() async => ref.read(videoPlayerProvider).stop())
-      ..onSeek = ((ticks) async => ref.read(videoPlayerProvider).seek(Duration(microseconds: ticks ~/ 10)))
-      ..getPositionTicks = (() => ref.read(mediaPlaybackProvider).position.inMicroseconds * 10)
-      ..isBuffering = (() => ref.read(mediaPlaybackProvider).buffering)
-      ..isPlaying = (() => ref.read(mediaPlaybackProvider).playing);
+      ..onPlay = (() async {
+        if (isCastActive()) {
+          await ref.read(videoPlayerProvider).pause();
+          await ref.read(castEngineProvider.notifier).syncFromGroup(command: 'play');
+        } else {
+          await ref.read(videoPlayerProvider).play();
+        }
+      })
+      ..onPause = (() async {
+        if (isCastActive()) {
+          await ref.read(videoPlayerProvider).pause();
+          await ref.read(castEngineProvider.notifier).syncFromGroup(command: 'pause');
+        } else {
+          await ref.read(videoPlayerProvider).pause();
+        }
+      })
+      ..onStop = (() async {
+        if (isCastActive()) {
+          await ref.read(videoPlayerProvider).pause();
+          await ref.read(castEngineProvider.notifier).syncFromGroup(command: 'stop');
+        } else {
+          await ref.read(videoPlayerProvider).stop();
+        }
+      })
+      ..onSeek = ((ticks) async {
+        if (isCastActive()) {
+          await ref.read(videoPlayerProvider).pause();
+          await ref.read(castEngineProvider.notifier).syncFromGroup(
+                command: 'seek',
+                positionSec: ticks / 10000000.0,
+              );
+        } else {
+          await ref.read(videoPlayerProvider).seek(Duration(microseconds: ticks ~/ 10));
+        }
+      })
+      ..getPositionTicks = (() {
+        if (isCastActive()) {
+          return (ref.read(castEngineProvider).positionSec * 10000000).round();
+        }
+        return ref.read(mediaPlaybackProvider).position.inMicroseconds * 10;
+      })
+      ..isBuffering = (() {
+        if (isCastActive()) {
+          return ref.read(castEngineProvider).buffering;
+        }
+        return ref.read(mediaPlaybackProvider).buffering;
+      })
+      ..isPlaying = (() {
+        if (isCastActive()) {
+          return ref.read(castEngineProvider).playerState == 'PLAYING';
+        }
+        return ref.read(mediaPlaybackProvider).playing;
+      });
+
+    ref.listen<CastEngineState>(castEngineProvider, (prev, next) {
+      final nowActive = next.casting || next.browserConnected;
+      final wasActive = prev != null && (prev.casting || prev.browserConnected);
+      if (state.isInGroup && nowActive && !wasActive) {
+        unawaited(ref.read(videoPlayerProvider).pause());
+      }
+    });
 
     ref.listen<AsyncValue<JellyfinWebSocketEvent>>(jellyfinWebSocketProvider, (_, next) {
       next.whenData(_handleWebSocketEvent);

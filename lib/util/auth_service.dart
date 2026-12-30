@@ -28,13 +28,10 @@ class AuthService {
           localizedReason:
               context.localized.authenticateWithBiometrics("(${user.name} - ${user.credentials.serverName})"),
           authMessages: <AuthMessages>[
-            AndroidAuthMessages(
-              signInTitle: 'Fladder',
-              signInHint: context.localized.scanBiometricHint,
+            const AndroidAuthMessages(
+              signInTitle: 'Cracker',
             ),
-            IOSAuthMessages(
-              cancelButton: context.localized.cancel,
-            )
+            const IOSAuthMessages(),
           ],
           persistAcrossBackgrounding: stickyAuth,
           sensitiveTransaction: sensitiveTransaction,
