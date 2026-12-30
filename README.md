@@ -1,129 +1,143 @@
-<h1 align="center">
-  <img src="icons/cracker_icon.png" alt="Cracker" width="144"><br>
-  Cracker
-</h1>
+<p align="center">
+  <img src="icons/cracker_icon.png" alt="Cracker" width="96" />
+</p>
+
+<h1 align="center">Cracker</h1>
 
 <p align="center">
-  <strong>One Jellyfin client. Every screen. Built-in server admin.</strong><br>
-  Android · Android TV · iOS · Windows · macOS · Linux · Web (Wasm) · Docker
+  <em>The Tailnet-safe Fladder fork with zero-code <code>cracker.local</code> web casting, SyncPlay bridging, and wired external displays.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/media-servers/cracker/releases/latest"><strong>Download Cracker</strong></a> ·
-  <a href="#features">Features</a> ·
-  <a href="#syncplay--casting">SyncPlay &amp; Casting</a> ·
-  <a href="#unified-admin--control-panel">Control Panel</a> ·
-  <a href="#self-hosting-with-docker">Docker</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/sponsors/media-servers">♡ Sponsor</a> ·
-  <a href="#license">License</a>
+  <a href="https://github.com/media-servers/cracker/releases/latest">
+    <img src="https://img.shields.io/github/v/release/media-servers/cracker?label=Latest%20Release&color=D48A2D" alt="Latest Release" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0" />
+  </a>
+  <img src="https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Desktop%20%7C%20Web-22C55E" alt="Platforms" />
+  <a href="https://raw.githubusercontent.com/media-servers/cracker/main/apps.json">
+    <img src="https://img.shields.io/badge/AltStore%20%2F%20SideStore-apps.json-0EA5E9" alt="AltStore / SideStore" />
+  </a>
 </p>
+
+<p align="center">
+  <a href="https://github.com/media-servers/cracker/releases/latest"><strong>Download Latest Release</strong></a>
+  &nbsp;&bull;&nbsp;
+  <a href="#ios-altstore--sidestore">AltStore / SideStore Source</a>
+  &nbsp;&bull;&nbsp;
+  <a href="#docker--web-wasm">Docker (GHCR)</a>
+  &nbsp;&bull;&nbsp;
+  <a href="#why-cracker">Features</a>
+</p>
+
+---
+
+## Screenshots — Mobile
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <p><b>Home &amp; Continue Watching</b></p>
+      <img src="docs/screenshots/home.png" width="300" alt="Home &amp; Continue Watching" />
+      <p><sub>Resume playback, browse latest movies, and jump straight into SyncPlay groups.</sub></p>
+    </td>
+    <td align="center" width="50%">
+      <p><b>Cast Sheet (<code>cracker.local</code>)</b></p>
+      <img src="docs/screenshots/cast_sheet.png" width="300" alt="Cast Sheet (cracker.local)" />
+      <p><sub>Zero-code web relay URL, Google Cast / DLNA / AirPlay receivers, phone-side tracks, and SyncPlay status.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <p><b>AMOLED Dark Remote</b></p>
+      <img src="docs/screenshots/dark_remote.png" width="300" alt="AMOLED Dark Remote" />
+      <p><sub>True-black remote with seek bar, &plusmn;10s/&plusmn;30s skips, track pickers, and screen blackout mode.</sub></p>
+    </td>
+    <td align="center" width="50%">
+      <p><b>Admin Control Panel</b></p>
+      <img src="docs/screenshots/admin_panel.png" width="300" alt="Admin Control Panel" />
+      <p><sub>Role-gated server dashboard for active sessions, users, libraries, Live TV, and plugin config.</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Screenshots — TV & Desktop
 
 <div align="center">
-
-  [![Android Release Build](https://github.com/media-servers/cracker/actions/workflows/build-android.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/build-android.yml)
-  [![Web & Docker (GHCR)](https://github.com/media-servers/cracker/actions/workflows/build-docker-ghcr.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/build-docker-ghcr.yml)
-  [![Weekly Security Audit](https://github.com/media-servers/cracker/actions/workflows/weekly-security-audit.yml/badge.svg)](https://github.com/media-servers/cracker/actions/workflows/weekly-security-audit.yml)
-  [![Latest Release](https://img.shields.io/github/v/release/media-servers/cracker?label=download&color=D48A2D)](https://github.com/media-servers/cracker/releases/latest)
-  [![Get it on Obtainium](https://img.shields.io/badge/Obtainium-add%20app-D48A2D?logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/media-servers/cracker)
-  [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-
+  <h3>Hands-Off TV Web Player (<code>http://cracker.local</code>)</h3>
+  <img src="docs/screenshots/web_player.png" width="820" alt="Hands-Off TV Web Player" />
+  <p><sub>Clean, uncluttered HTML5 player served on-demand over Wi-Fi &mdash; audio tracks, WebVTT subtitles, and SyncPlay stay controlled from your phone.</sub></p>
 </div>
 
-**Cracker** (`com.cheesy.cracker`) is a cross-platform Flutter client for [Jellyfin](https://jellyfin.org/) / Ferrofin servers, forked from [Fladder](https://github.com/DonutWare/Fladder) (GPL-3.0) with SyncPlay patterns inspired by [Chudder](https://github.com/JenteJan/Chudder). It installs cleanly alongside other Jellyfin clients, keeps full upstream playback and library support, and adds one-tap Tailnet-to-LAN casting, native dual-screen external monitor playback, a unified admin Control Panel, WebAssembly web support, and multi-platform CI/CD.
+---
+
+## Why Cracker?
+
+| Feature | What It Does |
+|---|---|
+| **On-Demand <code>cracker.local</code> Web Relay** | Binds port <code>80</code> first on supported Android 13+ kernels (fallback <code>3500&ndash;4499</code>) with a Tailnet-safe HTTP/<code>206</code> Range proxy and zero code to type on TVs. |
+| **Phone-Side Audio &amp; Subtitle Control** | Keeps the TV player uncluttered; pushes WebVTT subtitles (<code>/subtitle.vtt</code>) and Jellyfin <code>AudioStreamIndex</code> switches straight from your phone. |
+| **SyncPlay + Cast Bridge** | Group <code>Play</code> / <code>Pause</code> / <code>Seek</code> / <code>Stop</code> drives the cast target and suppresses double audio on the phone. |
+| **Wired External Display Mode** | Dedicated secondary screen UI on Android (<code>VideoPresentation</code> + <code>DisplayManager</code>) and USB-C/HDMI iPhones (<code>UIWindowSceneSessionRoleExternalDisplay</code>). |
+| **Multi-Protocol Casting** | One-tap Google Cast (CastV2), DLNA <code>AVTransport</code> SOAP, AirPlay 2, and AMOLED Dark Remote with background keep-alive. |
+| **Admin Control Panel &amp; Auto-Updater** | Role-gated (<code>isAdministrator == true</code>) Jellyfin dashboard plus prompt-free Android updates via <code>PackageInstaller.Session</code>. |
 
 ---
 
-## Screenshots
+## Quick Install
 
-<p align="center">
-  <img src="docs/screenshots/home.png" alt="Cracker Home" width="22%">
-  <img src="docs/screenshots/cast_sheet.png" alt="Cracker Cast Sheet" width="22%">
-  <img src="docs/screenshots/dark_remote.png" alt="AMOLED Dark Remote" width="22%">
-  <img src="docs/screenshots/web_player.png" alt="Hands-off Web Relay" width="31%">
-</p>
+<details open>
+<summary><strong>Android (Signed APK &amp; In-App Updater)</strong></summary>
 
----
+1. Download <code>cracker-&lt;version&gt;.apk</code> from <a href="https://github.com/media-servers/cracker/releases/latest">GitHub Releases</a> (or track via <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/media-servers/cracker">Obtainium</a>).
+2. Verify integrity against the attached <code>SHA256SUMS.txt</code>:
+   ```bash
+   sha256sum -c SHA256SUMS.txt --ignore-missing
+   ```
+3. Future updates can be installed directly inside Cracker from <strong>Settings &rarr; Updates</strong>.
 
-## Features
+</details>
 
-### 1. Media Browsing & Library
-- **Home / Dashboard:** Continue Watching, Next Up, latest media rows, dedicated **Music** dashboard mode, customizable home preferences, and pull-to-refresh with real-time **Jellyfin WebSocket** updates.
-- **Libraries & Discovery:** Movies, TV Shows, Episodes, Music, Books, Photos, Collections, Playlists, and Favourites with advanced filtering, sorting, and global/in-library search.
-- **Live TV & EPG:** Channels, program guide (EPG), and tuner/DVR management via the Control Panel.
-- **Seerr Integration:** Built-in Jellyseerr / Overseerr dashboard, search, user profile, and media requests.
-- **Metadata Editing:** Edit item metadata directly from detail views alongside related items, **Share**, and **Cast** actions (on both Movies and Episodes).
+<details id="ios-altstore--sidestore">
+<summary><strong>iOS (AltStore / SideStore)</strong></summary>
 
-### 2. Playback & Viewers
-- **Video Player:** Embedded native Android **ExoPlayer** (`VideoPlayerActivity.kt`) and Flutter player UI with Picture-in-Picture (PiP), trickplay thumbnail scrubbing, skip intro/outro overlays, chapter picker, audio/subtitle track selection, playback speed picker, refresh-rate matching, and screensaver support.
-- **Music & Audio:** Background playback via `audio_service` with media button controls and synced lyrics.
-- **Book & Photo Viewers:** Built-in eBook/comic viewer (`.cbz`, `.cbr`) and photo viewer.
+Add Cracker&rsquo;s auto-updating source URL in **AltStore** or **SideStore**:
 
-### 3. SyncPlay & Casting
-- **SyncPlay (Chudder-aligned):** Group creation, browsing, joining, and leaving from the main screen; clock synchronization (`time_sync_service.dart`); WebSocket `SyncPlayCommand` / `SyncPlayGroupUpdate` handling; and group queue support.
-- **One-Tap Cast Relay (Tailnet → LAN):** On-device HTTP relay proxy (`lib/wrappers/players/local_media_proxy.dart`) that fetches remote/Tailscale Jellyfin streams and re-serves them over plain LAN HTTP with byte-range seeking, CORS, DLNA headers, secret path tokens, and SRT → WebVTT conversion.
-- **Per-Socket Physical Wi-Fi Binding (`WifiDiscoveryHelper.kt`):** Binds SSDP (`239.255.255.250:1900`) and mDNS (`224.0.0.251:5353`) sockets directly to `TRANSPORT_WIFI` + `NET_CAPABILITY_NOT_VPN` with `WifiManager.MulticastLock`, keeping **Tailscale VPN** (`100.x.x.x`) active for upstream media fetches while excluding Tailscale CGNAT (`100.64.0.0/10`) from advertised relay URLs.
-- **Multi-Protocol Discovery & Control:**
-  - **Google Cast (CastV2)** TLS one-tap playback & controls.
-  - **DLNA `AVTransport:1` SOAP** one-tap playback (`SetAVTransportURI`, `Play`, `Pause`, `Stop`) for Smart TVs and DLNA renderers.
-  - **Amazon Fire TV Stick / DIAL** discovery (`urn:dial-multiscreen-org:service:dial:1`, `device:dial:1`, `ssdp:all`) with UPnP XML friendly name/model enrichment.
-  - **Mirror via Android Cast / Miracast** quick-launch shortcut (`Settings.ACTION_CAST_SETTINGS`).
-- **Android External Monitor / Secondary Display Mode:** Native dual-screen presentation mode (`VideoPresentation.kt` + `DisplayManager`) that renders fullscreen, controller-free video (with subtitles) on a connected USB-C/HDMI or wireless secondary display while keeping playback controls active on the phone screen (with one-tap **Move to Phone** / **External Display** toggling).
+```text
+https://raw.githubusercontent.com/media-servers/cracker/main/apps.json
+```
 
-### 4. Offline Sync, Auth & Security
-- **Offline Downloads & Syncing:** Background downloads, offline media tracking, sync status overlay, and foreground data-sync service.
-- **Smart Server Connection:** Accepts bare domains and LAN/Tailscale IPs without `http://` or `https://` — trims slashes and probes `https://` with automatic `http://` fallback (`usesCleartextTraffic` enabled).
-- **Auth & Privacy:** Quick Connect login, biometric app lock, incognito mode, battery optimization helper, and deep links (`cracker://` and `fladder://`).
-- **In-App Updates:** Fetches & filters semver releases and APK assets directly from `media-servers/cracker` with manual refresh and GitHub fallback links.
+Or download <code>cracker-ios-unsigned.ipa</code> directly from <a href="https://github.com/media-servers/cracker/releases/latest">GitHub Releases</a>.
 
-### 5. Unified Admin / Control Panel
-Strictly gated to administrators (`user.policy.isAdministrator == true`) via `ControlGuard` (non-admins receive a `403 — Administrators Only` screen):
-- **Dashboard:** Server info, active sessions (Direct Play vs Transcode status with remote **Stop** & **Message** actions), active tasks, storage paths, and quick actions (**Scan All Libraries**, **Restart Server**, **Shutdown**).
-- **Users & Permissions:** Create/delete users and edit full `UserPolicy` toggles.
-- **Libraries & Live TV:** Manage virtual folders, per-library refreshes, and Live TV tuners/EPG.
-- **Plugins & Web Settings:** Installed plugins with **Configure** buttons that open Jellyfin's HTML plugin configuration pages directly in the browser, uninstall support, plus shortcuts for every Jellyfin web dashboard section (General, Transcoding, Networking, Branding, API Keys, Plugin Catalog/Repositories, Tasks, Logs).
-- **Devices & Logs:** Connected devices and server activity monitoring.
+</details>
 
-### 6. Multi-Platform & Web (Wasm) Support
-Release packages are built automatically on every push/merge to `main` and `v*` release tags:
-- **Android:** Signed ARM64 APK (`build-android.yml`) — Material You adaptive + monochrome biscuit icon (`com.cheesy.cracker`), Android TV leanback launcher & banner.
-- **iOS:** Unsigned IPA (`build-ios.yml`, `--flavor production`).
-- **Windows:** x64 release zip (`build-windows.yml`).
-- **macOS:** Release `.app` zip (`build-macos.yml`, `--flavor production`).
-- **Linux:** 4 major distro packages (`build-linux.yml`) — **Debian/Ubuntu** (`.deb`), **Fedora/RHEL/openSUSE** (`.rpm`), **Arch Linux** (`.pkg.tar.zst`), and **Universal** (`.AppImage`).
-- **Web (Wasm) & Docker:** Compiled **once** (`build-docker-ghcr.yml`) via `flutter build web --release --wasm` with automatic `dart2js` fallback for older browsers, producing both `cracker-web-wasm.zip` and the multi-arch GHCR container image. Wasm is strictly Web-only (`kIsWeb` / `dart.library.js_interop`); native players remain completely untouched. Multi-threaded Wasm requires:
-  ```http
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
-  ```
-  See [web/README.md](web/README.md) for hosting details.
+<details id="docker--web-wasm">
+<summary><strong>Docker &amp; Web (Wasm via GHCR)</strong></summary>
 
----
-
-## Self-Hosting with Docker
-
-Run the Cracker Flutter Web (Wasm) app using the prebuilt multi-arch image (`linux/amd64`, `linux/arm64`) from GitHub Container Registry:
+Run the multi-arch Flutter Web (Wasm) image (<code>linux/amd64</code>, <code>linux/arm64</code>) on port <code>8080</code>:
 
 ```bash
 docker compose up -d
 ```
 
-Default URL: `http://localhost:8080` (override with `CRACKER_PORT=3000 docker compose up -d`).
+Or run directly from GitHub Container Registry:
 
-> **Reverse proxy note:** If you terminate SSL upstream with **Caddy**, **Traefik**, or **Nginx Proxy Manager**, preserve these headers so multi-threaded WebAssembly (Skwasm / Web Workers) remains enabled:
-> ```http
-> Cross-Origin-Opener-Policy: same-origin
-> Cross-Origin-Embedder-Policy: require-corp
-> ```
+```bash
+docker run -d --name cracker -p 8080:80 --restart unless-stopped ghcr.io/media-servers/cracker:latest
+```
 
----
+> **Reverse proxy note:** Preserve <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code> if terminating SSL upstream so multi-threaded WebAssembly stays enabled.
 
-## Changelog & Releases
+</details>
 
-- Grab the latest downloads and Docker pull commands from [GitHub Releases](https://github.com/media-servers/cracker/releases/latest) (or track Android APKs via **Obtainium**).
-- Full version history is maintained automatically in [CHANGELOG.md](CHANGELOG.md).
+<details>
+<summary><strong>Desktop (Linux, Windows, macOS) &amp; Building from Source</strong></summary>
 
-## Building from Source
+- **Linux:** <code>.deb</code>, <code>.rpm</code>, <code>.pkg.tar.zst</code>, and <code>.AppImage</code> on <a href="https://github.com/media-servers/cracker/releases/latest">GitHub Releases</a>.
+- **Windows / macOS:** Release zip archives built automatically on every push to <code>main</code> and <code>v*</code> tag.
 
 ```bash
 flutter pub get
@@ -131,17 +145,12 @@ dart run build_runner build --delete-conflicting-outputs
 flutter build apk --release --target-platform android-arm64 --flavor production
 ```
 
-For Web (Wasm):
-```bash
-flutter build web --release --wasm
-```
+</details>
 
-## CI/CD & Security
+---
 
-- **Multi-Platform Builds:** `build-android.yml`, `build-docker-ghcr.yml` (Web Wasm + GHCR), `build-ios.yml`, `build-windows.yml`, `build-macos.yml`, and `build-linux.yml` (`.deb`, `.rpm`, `.pkg.tar.zst`, `.AppImage`) run on pushes to `main` and `v*` tags.
-- **Automated Changelog:** `update-changelog.yml` updates `CHANGELOG.md` and GitHub Release notes on every `v*` release tag (using `[skip ci]` to avoid loops).
-- **Weekly Security Audit:** `weekly-security-audit.yml` runs every Monday at `02:00 UTC` (`flutter pub outdated`, `dart pub audit` / `osv-scanner`), applies safe upgrades (`flutter pub upgrade --tighten`), verifies `flutter analyze --no-fatal-infos` and `flutter test`, bumps `pubspec.yaml`, and updates `CHANGELOG.md`.
+## Credits &amp; Open Media Notice
 
-## License
-
-Cracker is based on [**Fladder**](https://github.com/DonutWare/Fladder) by **DonutWare** and all contributors, and licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
+- Built on [**Fladder**](https://github.com/DonutWare/Fladder) by **DonutWare** and contributors, with SyncPlay patterns inspired by [**Chudder**](https://github.com/JenteJan/Chudder). Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE).
+- All README screenshots use **CC-BY** open-license Blender Foundation films (*Big Buck Bunny*, *Sintel*, *Tears of Steel*, *Elephants Dream*, and *Cosmos Laundromat*).
+- Full version history is maintained in [CHANGELOG.md](CHANGELOG.md).
