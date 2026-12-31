@@ -322,24 +322,68 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                         ],
                       ),
                       const SizedBox(height: 8),
-                      if (state.browserUrl != null || (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)) ...[
+                      if (state.browserUrl != null ||
+                          (state.tailscaleUrl != null && state.tailscaleUrl!.isNotEmpty) ||
+                          (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)) ...[
                         if (state.browserUrl != null)
                           Row(
                             children: [
                               Expanded(
-                                child: SelectableText(
-                                  state.browserUrl!,
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.w700,
-                                    color: theme.colorScheme.primary,
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SelectableText(
+                                      state.browserUrl!,
+                                      style: theme.textTheme.titleSmall?.copyWith(
+                                        fontFamily: 'monospace',
+                                        fontWeight: FontWeight.w700,
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                    ),
+                                    Text(
+                                      'LAN / Hotspot',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurfaceVariant.withAlpha(190),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Copy LAN IP URL',
+                                tooltip: 'Copy LAN / Hotspot URL',
                                 icon: const Icon(IconsaxPlusLinear.copy, size: 18),
-                                onPressed: () => _copy(state.browserUrl!, 'LAN Relay URL'),
+                                onPressed: () => _copy(state.browserUrl!, 'LAN / Hotspot URL'),
+                              ),
+                            ],
+                          ),
+                        if (state.tailscaleUrl != null && state.tailscaleUrl!.isNotEmpty)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SelectableText(
+                                      state.tailscaleUrl!,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontFamily: 'monospace',
+                                        fontWeight: FontWeight.w600,
+                                        color: theme.colorScheme.secondary,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Tailscale',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurfaceVariant.withAlpha(190),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Copy Tailscale URL',
+                                icon: const Icon(IconsaxPlusLinear.copy, size: 18),
+                                onPressed: () => _copy(state.tailscaleUrl!, 'Tailscale URL'),
                               ),
                             ],
                           ),
@@ -358,7 +402,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                                       ),
                                     ),
                                     Text(
-                                      'Same Wi-Fi (no VPN)',
+                                      'Same Wi-Fi / Split DNS .local',
                                       style: theme.textTheme.labelSmall?.copyWith(
                                         color: theme.colorScheme.onSurfaceVariant.withAlpha(180),
                                       ),
@@ -517,6 +561,19 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                               }
                             },
                           ),
+                        if (state.currentItem!.subtitles
+                                .where((s) => s.index == state.currentItem!.selectedSubtitleIndex)
+                                .firstOrNull
+                                ?.isBitmap ==
+                            true) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Image subtitles (PGS/VobSub) are supported directly on native receivers like Kodi and cannot be rendered in the browser overlay.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.tertiary,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

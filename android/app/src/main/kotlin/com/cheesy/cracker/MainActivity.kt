@@ -47,7 +47,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private val pendingLocalNetworkCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var requestingLocalNetworkPermission = false
     private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
-    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer { applicationContext }
+    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer()
     private val go2TvExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun ensureLocalNetworkPermission(onResult: (Boolean) -> Unit) {
@@ -141,18 +141,12 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val allowTailscalePeers = call.argument<Boolean>("allowTailscalePeers") ?: false
                     val mdnsHostname = call.argument<String>("mdnsHostname") ?: "cracker"
                     val customLogoPath = call.argument<String>("customLogoPath")
-                    val audioCodec = call.argument<String>("audioCodec")
-                    val audioStreamPos = call.argument<Int>("audioStreamPos")
-                    val startSec = call.argument<Double>("startSec") ?: 0.0
+                    val browserMediaUrl = call.argument<String>("browserMediaUrl")
                     val totalDurationSec = call.argument<Double>("totalDurationSec") ?: 0.0
-                    val subtitleIndex = call.argument<Int>("subtitleIndex") ?: -1
-                    val subtitleStreamPos = call.argument<Int>("subtitleStreamPos") ?: 0
-                    val subtitleIsExternal = call.argument<Boolean>("subtitleIsExternal") ?: false
-                    val subtitleCodec = call.argument<String>("subtitleCodec")
-                    val burnInSubtitles = call.argument<Boolean>("burnInSubtitles") ?: false
                     go2TvExecutor.execute {
                         try {
                             val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
+                            val tailscaleIp = wifiDiscoveryHelper.getTailscaleIpv4()
                             if (lanIp.isNullOrBlank()) {
                                 runOnUiThread {
                                     result.error("NO_LAN_IP", "No Wi-Fi or Hotspot LAN IPv4 found", null)
@@ -167,15 +161,8 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     subtitleText = subtitleText,
                                     artUpstreamUrl = artUpstreamUrl,
                                     allowTailscalePeers = allowTailscalePeers,
-                                    audioCodec = audioCodec,
-                                    audioStreamPos = audioStreamPos,
-                                    startSec = startSec,
+                                    browserMediaUrl = browserMediaUrl,
                                     totalDurationSec = totalDurationSec,
-                                    subtitleIndex = subtitleIndex,
-                                    subtitleStreamPos = subtitleStreamPos,
-                                    subtitleIsExternal = subtitleIsExternal,
-                                    subtitleCodec = subtitleCodec,
-                                    burnInSubtitles = burnInSubtitles,
                                 ).toMutableMap()
                                 val boundPort = (info["boundPort"] as? Int) ?: 0
                                 val mdnsName = if (boundPort > 0) {
@@ -188,6 +175,11 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                 val portSuffix = if (boundPort == 80) "" else ":$boundPort"
                                 info["mdnsUrl"] = if (!mdnsName.isNullOrBlank() && boundPort > 0) {
                                     "http://$mdnsName.local$portSuffix"
+                                } else {
+                                    null
+                                }
+                                info["tailscaleUrl"] = if (!tailscaleIp.isNullOrBlank() && boundPort > 0) {
+                                    "http://$tailscaleIp$portSuffix"
                                 } else {
                                     null
                                 }
@@ -253,35 +245,15 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val subtitleIndex = call.argument<Int>("subtitleIndex")
                     val subtitleUrl = call.argument<String>("subtitleUrl")
                     val upstreamUrl = call.argument<String>("upstreamUrl")
-                    val audioCodec = call.argument<String>("audioCodec")
-                    val audioStreamPos = call.argument<Int>("audioStreamPos")
-                    val startSec = call.argument<Double>("startSec")
-                    val subtitleStreamPos = call.argument<Int>("subtitleStreamPos")
-                    val subtitleIsExternal = call.argument<Boolean>("subtitleIsExternal")
-                    val subtitleCodec = call.argument<String>("subtitleCodec")
-                    val burnInSubtitles = call.argument<Boolean>("burnInSubtitles")
+                    val browserMediaUrl = call.argument<String>("browserMediaUrl")
                     go2TvExecutor.execute {
                         go2TvHttpServer.setRelayTracks(
                             audioIndex = audioIndex,
                             subtitleIndex = subtitleIndex,
                             subtitleUrl = subtitleUrl,
                             upstreamUrlOverride = upstreamUrl,
-                            audioCodec = audioCodec,
-                            audioStreamPos = audioStreamPos,
-                            startSec = startSec,
-                            subtitleStreamPos = subtitleStreamPos,
-                            subtitleIsExternal = subtitleIsExternal,
-                            subtitleCodec = subtitleCodec,
-                            burnInSubtitles = burnInSubtitles,
+                            browserMediaUrlOverride = browserMediaUrl,
                         )
-                        runOnUiThread { result.success(true) }
-                    }
-                }
-
-                "setRelaySeek" -> {
-                    val positionSec = call.argument<Double>("positionSec") ?: 0.0
-                    go2TvExecutor.execute {
-                        go2TvHttpServer.setRelaySeek(positionSec)
                         runOnUiThread { result.success(true) }
                     }
                 }

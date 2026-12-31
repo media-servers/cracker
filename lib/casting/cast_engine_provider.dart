@@ -27,6 +27,7 @@ class CastEngineState {
     this.browserUrl,
     this.browserCode,
     this.mdnsUrl,
+    this.tailscaleUrl,
     this.browserConnected = false,
     this.castingToBrowser = false,
     this.positionSec = 0,
@@ -64,6 +65,7 @@ class CastEngineState {
   final String? browserUrl;
   final String? browserCode;
   final String? mdnsUrl;
+  final String? tailscaleUrl;
   final bool browserConnected;
   final bool castingToBrowser;
   final double positionSec;
@@ -101,6 +103,7 @@ class CastEngineState {
     String? browserUrl,
     String? browserCode,
     String? mdnsUrl,
+    String? tailscaleUrl,
     bool? browserConnected,
     bool? castingToBrowser,
     double? positionSec,
@@ -139,6 +142,7 @@ class CastEngineState {
       browserUrl: clearUrls ? null : (browserUrl ?? this.browserUrl),
       browserCode: clearUrls ? null : (browserCode ?? this.browserCode),
       mdnsUrl: clearUrls ? null : (mdnsUrl ?? this.mdnsUrl),
+      tailscaleUrl: clearUrls ? null : (tailscaleUrl ?? this.tailscaleUrl),
       browserConnected: browserConnected ?? this.browserConnected,
       castingToBrowser: castingToBrowser ?? this.castingToBrowser,
       positionSec: positionSec ?? this.positionSec,
@@ -689,31 +693,19 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         .where((t) => t.index == currentItem.selectedAudioIndex)
         .firstOrNull ??
         currentItem?.audioTracks.firstOrNull;
-    final audioPos = (currentItem != null && selectedAudio != null)
-        ? currentItem.audioTracks.indexWhere((t) => t.index == selectedAudio.index)
-        : 0;
-    final audioCodec = _inferAudioCodec(selectedAudio);
     final selectedSub = (currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0)
         ? currentItem.subtitles.where((s) => s.index == currentItem.selectedSubtitleIndex).firstOrNull
         : null;
-    final subIndex = selectedSub?.index ?? currentItem?.selectedSubtitleIndex ?? -1;
-    final subIsExternal = selectedSub?.isExternal ?? false;
-    final subCodec = selectedSub?.codec?.trim().toLowerCase() ?? '';
-    final subPos = (currentItem != null && selectedSub != null && !subIsExternal)
-        ? currentItem.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == selectedSub.index)
-        : 0;
-    final isBitmapSub = _isBitmapSubtitle(selectedSub);
-    final burnInSub = isBitmapSub || state.settings.burnInSubtitles;
-    final effectiveUpstream = _buildMuxedRelayUrl(
+    final effectiveUpstream = _buildDirectUpstreamUrl(
       _applyTranscodeMode(trimmed, mode),
+      audioIndex: currentItem?.selectedAudioIndex,
+    );
+    final browserMediaUrl = _buildBrowserHlsOrMp4Url(
+      trimmed,
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
-      subtitleIndex: (!kIsWeb && Platform.isAndroid) ? null : currentItem?.selectedSubtitleIndex,
     );
-    final hasBurnedSub = kIsWeb || !Platform.isAndroid
-        ? (currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0)
-        : false;
-    final effectiveSubUrl = hasBurnedSub ? null : (selectedSub?.url ?? subtitleUpstreamUrl);
+    final effectiveSubUrl = selectedSub?.url ?? subtitleUpstreamUrl;
 
     state = state.copyWith(loading: true, clearError: true);
 
@@ -729,15 +721,8 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'allowTailscalePeers': state.settings.tailscalePeerCasting,
           'mdnsHostname': branding.relayHostname,
           'customLogoPath': branding.customLogoPath,
-          'audioCodec': audioCodec,
-          'audioStreamPos': audioPos < 0 ? 0 : audioPos,
-          'startSec': state.positionSec,
+          'browserMediaUrl': browserMediaUrl,
           'totalDurationSec': totalDur,
-          'subtitleIndex': subIndex,
-          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
-          'subtitleIsExternal': subIsExternal,
-          'subtitleCodec': subCodec,
-          'burnInSubtitles': burnInSub,
         });
         if (res == null) {
           state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');
@@ -748,6 +733,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         final browserUrl = res['browserUrl'] as String?;
         final browserCode = res['browserCode'] as String?;
         final mdnsUrl = res['mdnsUrl'] as String?;
+        final tailscaleUrl = res['tailscaleUrl'] as String?;
         final contentType = (res['contentType'] as String?) ?? 'video/mp4';
         final boundIp = res['boundIp'] as String?;
         final boundPort = (res['boundPort'] as num?)?.toInt();
@@ -761,6 +747,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           browserUrl: browserUrl,
           browserCode: browserCode,
           mdnsUrl: mdnsUrl,
+          tailscaleUrl: tailscaleUrl,
           contentType: contentType,
           boundIp: boundIp,
           boundPort: boundPort,
@@ -888,10 +875,21 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       _dlnaClient.disconnect();
       _airPlayClient.disconnect();
       try {
+        final selectedAudio = state.currentItem?.audioTracks
+            .where((t) => t.index == state.currentItem?.selectedAudioIndex)
+            .firstOrNull;
+        final castMediaUrl = _buildBrowserHlsOrMp4Url(
+          upstreamUrl,
+          audioTrack: selectedAudio,
+          audioIndex: state.currentItem?.selectedAudioIndex,
+        );
+        final castType = castMediaUrl.toLowerCase().contains('.m3u8')
+            ? 'application/x-mpegURL'
+            : state.contentType;
         await _castClient.connect(device.host, port: device.port);
         await _castClient.loadMedia(
-          mediaUrl: relayUrl,
-          contentType: state.contentType,
+          mediaUrl: castMediaUrl,
+          contentType: castType,
           title: title,
           subtitleVttUrl: state.subtitleVttUrl,
         );
@@ -950,10 +948,14 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         if (ctrl != null) {
           await _castClient.disconnect();
           _airPlayClient.disconnect();
+          final directDlnaUrl = _buildDirectUpstreamUrl(
+            upstreamUrl,
+            audioIndex: state.currentItem?.selectedAudioIndex,
+          );
           await _dlnaClient.loadAndPlay(
             controlUrl: ctrl,
             renderingControlUrl: services.renderingControlUrl,
-            mediaUrl: relayUrl,
+            mediaUrl: directDlnaUrl,
             title: title,
             contentType: state.contentType,
           );
@@ -1024,19 +1026,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   Future<void> seek(double seconds) async {
     final target = seconds < 0 ? 0.0 : seconds;
-    if (!kIsWeb && Platform.isAndroid && state.isRunning) {
-      final item = state.currentItem;
-      final selectedAudio = item?.audioTracks
-          .where((t) => t.index == item.selectedAudioIndex)
-          .firstOrNull ??
-          item?.audioTracks.firstOrNull;
-      final codec = _inferAudioCodec(selectedAudio);
-      if (codec != 'aac' && codec != 'mp3' && codec != 'mp4a') {
-        try {
-          await _channel.invokeMethod('setRelaySeek', {'positionSec': target});
-        } catch (_) {}
-      }
-    }
     if (state.castingToBrowser) {
       await _sendBrowserCmd('seek', value: target);
     } else if (_dlnaClient.isConnected) {
@@ -1186,27 +1175,10 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
-    final selectedAudio = item.audioTracks
-        .where((t) => t.index == item.selectedAudioIndex)
-        .firstOrNull;
     final subIndex = track?.index ?? -1;
     final isBitmap = _isBitmapSubtitle(track);
-    final subIsExternal = track?.isExternal ?? false;
-    final subCodec = track?.codec?.trim().toLowerCase() ?? '';
-    final subPos = (track != null && !subIsExternal)
-        ? item.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == track.index)
-        : 0;
-    final burnInSub = isBitmap || state.settings.burnInSubtitles;
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-    final subUrl = (isAndroid && subIndex >= 0) ? track?.url : null;
-    final updatedUrl = _buildMuxedRelayUrl(
-      item.upstreamUrl,
-      audioTrack: selectedAudio,
-      audioIndex: item.selectedAudioIndex,
-      subtitleIndex: isAndroid ? null : (subIndex >= 0 ? subIndex : null),
-    );
+    final subUrl = (subIndex >= 0 && !isBitmap) ? track?.url : null;
     final updated = item.copyWith(
-      upstreamUrl: updatedUrl,
       subtitleUrl: subUrl,
       selectedSubtitleIndex: subIndex >= 0 ? subIndex : null,
     );
@@ -1218,19 +1190,14 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': updated.selectedAudioIndex,
           'subtitleIndex': subIndex,
-          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
-          'subtitleIsExternal': subIsExternal,
-          'subtitleCodec': subCodec,
-          'burnInSubtitles': burnInSub,
           'subtitleUrl': subUrl,
-          'upstreamUrl': updatedUrl,
-          'startSec': state.positionSec,
+          'upstreamUrl': updated.upstreamUrl,
         });
       } catch (_) {}
       if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
         await castToDevice(
           state.selectedDevice!,
-          upstreamUrl: updatedUrl,
+          upstreamUrl: updated.upstreamUrl,
           title: updated.title,
           subtitleUpstreamUrl: subUrl,
           artUpstreamUrl: updated.artUrl,
@@ -1239,7 +1206,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       }
     } else {
       await startServer(
-        upstreamUrl: updatedUrl,
+        upstreamUrl: updated.upstreamUrl,
         title: updated.title,
         subtitleUpstreamUrl: subUrl,
         artUpstreamUrl: updated.artUrl,
@@ -1250,31 +1217,21 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectAudioTrack(CastTrackOption track) async {
     final item = state.currentItem;
     if (item == null) return;
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-    final uri = Uri.parse(item.upstreamUrl);
-    final qp = Map<String, String>.from(uri.queryParameters);
-    qp['AudioStreamIndex'] = track.index.toString();
-    final updatedUrl = _buildMuxedRelayUrl(
-      uri.replace(queryParameters: qp).toString(),
+    final directUrl = _buildDirectUpstreamUrl(item.upstreamUrl, audioIndex: track.index);
+    final browserUrl = _buildBrowserHlsOrMp4Url(
+      item.upstreamUrl,
       audioTrack: track,
       audioIndex: track.index,
-      subtitleIndex: isAndroid ? null : item.selectedSubtitleIndex,
     );
-    final audioPos = item.audioTracks.indexWhere((t) => t.index == track.index);
-    final audioCodec = _inferAudioCodec(track);
     final selectedSub = (item.selectedSubtitleIndex != null && item.selectedSubtitleIndex! >= 0)
         ? item.subtitles.where((s) => s.index == item.selectedSubtitleIndex).firstOrNull
         : null;
-    final subIndex = selectedSub?.index ?? item.selectedSubtitleIndex ?? -1;
-    final subIsExternal = selectedSub?.isExternal ?? false;
-    final subCodec = selectedSub?.codec?.trim().toLowerCase() ?? '';
-    final subPos = (selectedSub != null && !subIsExternal)
-        ? item.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == selectedSub.index)
-        : 0;
-    final burnInSub = _isBitmapSubtitle(selectedSub) || state.settings.burnInSubtitles;
+    final subUrl = (selectedSub != null && !_isBitmapSubtitle(selectedSub))
+        ? (selectedSub.url ?? item.subtitleUrl)
+        : null;
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = item.copyWith(
-      upstreamUrl: updatedUrl,
+      upstreamUrl: directUrl,
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
@@ -1282,33 +1239,27 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       try {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': track.index,
-          'subtitleIndex': subIndex,
-          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
-          'subtitleIsExternal': subIsExternal,
-          'subtitleCodec': subCodec,
-          'burnInSubtitles': burnInSub,
-          'subtitleUrl': isAndroid ? (selectedSub?.url ?? item.subtitleUrl) : null,
-          'upstreamUrl': updatedUrl,
-          'audioCodec': audioCodec,
-          'audioStreamPos': audioPos < 0 ? 0 : audioPos,
-          'startSec': state.positionSec,
+          'subtitleIndex': item.selectedSubtitleIndex ?? -1,
+          'subtitleUrl': subUrl,
+          'upstreamUrl': directUrl,
+          'browserMediaUrl': browserUrl,
         });
       } catch (_) {}
       if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
         await castToDevice(
           state.selectedDevice!,
-          upstreamUrl: updatedUrl,
+          upstreamUrl: directUrl,
           title: item.title,
-          subtitleUpstreamUrl: isAndroid ? item.subtitleUrl : null,
+          subtitleUpstreamUrl: subUrl,
           artUpstreamUrl: item.artUrl,
           resumePositionSec: state.positionSec,
         );
       }
     } else {
       await startServer(
-        upstreamUrl: updatedUrl,
+        upstreamUrl: directUrl,
         title: item.title,
-        subtitleUpstreamUrl: null,
+        subtitleUpstreamUrl: subUrl,
         artUpstreamUrl: item.artUrl,
       );
     }
@@ -1432,49 +1383,54 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     return '';
   }
 
-  String _buildMuxedRelayUrl(
+  String _buildDirectUpstreamUrl(
+    String url, {
+    int? audioIndex,
+  }) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+    final qp = Map<String, String>.from(uri.queryParameters);
+    qp.removeWhere(
+      (k, _) => const {
+        'subtitlestreamindex',
+        'subtitlemethod',
+        'audiocodec',
+        'maxaudiochannels',
+        'audiobitrate',
+      }.contains(k.toLowerCase()),
+    );
+    if (audioIndex != null) {
+      qp['AudioStreamIndex'] = audioIndex.toString();
+    }
+    qp['Static'] = 'true';
+    return uri.replace(queryParameters: qp).toString();
+  }
+
+  String _buildBrowserHlsOrMp4Url(
     String url, {
     CastTrackOption? audioTrack,
     int? audioIndex,
-    int? subtitleIndex,
   }) {
     var uri = Uri.tryParse(url);
     if (uri == null) return url;
 
     final qp = Map<String, String>.from(uri.queryParameters);
+    qp.removeWhere((k, _) => k.toLowerCase() == 'subtitlestreamindex' || k.toLowerCase() == 'subtitlemethod');
     if (audioIndex != null) {
       qp['AudioStreamIndex'] = audioIndex.toString();
     }
 
-    final hasSub = subtitleIndex != null && subtitleIndex >= 0;
-    if (hasSub) {
-      qp['SubtitleStreamIndex'] = subtitleIndex.toString();
-      qp['SubtitleMethod'] = 'Encode';
-    } else {
-      qp.removeWhere((k, _) => k.toLowerCase() == 'subtitlestreamindex' || k.toLowerCase() == 'subtitlemethod');
-    }
-
-    final rawCodec = audioTrack?.codec?.trim().toLowerCase() ?? '';
-    final labelLower = audioTrack?.label.toLowerCase() ?? '';
-    String detectedCodec = rawCodec;
-    if (detectedCodec.isEmpty && labelLower.isNotEmpty) {
-      for (final c in const ['eac3', 'ac3', 'truehd', 'dts', 'opus', 'flac', 'vorbis', 'mlp', 'pcm', 'aac', 'mp3', 'mp4a']) {
-        if (RegExp('\\b$c\\b').hasMatch(labelLower)) {
-          detectedCodec = c;
-          break;
-        }
-      }
-    }
-
+    final detectedCodec = _inferAudioCodec(audioTrack);
     const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
-    final needsAudioTranscode = detectedCodec.isNotEmpty && !browserSafeCodecs.contains(detectedCodec);
+    final lowerPath = uri.path.toLowerCase();
+    final isBrowserMp4 = lowerPath.endsWith('.mp4') || lowerPath.endsWith('.m4v') || lowerPath.endsWith('.mov');
+    final canDirectPlay = browserSafeCodecs.contains(detectedCodec) && isBrowserMp4;
 
-    if (needsAudioTranscode || hasSub) {
-      // Rewrite /Videos/{id}/stream* to progressive /Videos/{id}/stream.mp4
+    if (!canDirectPlay) {
       final segs = List<String>.from(uri.pathSegments);
       final vIdx = segs.indexWhere((s) => s.toLowerCase() == 'videos');
       if (vIdx >= 0 && vIdx + 2 < segs.length && segs[vIdx + 2].toLowerCase().startsWith('stream')) {
-        segs[vIdx + 2] = 'stream.mp4';
+        segs[vIdx + 2] = 'main.m3u8';
         if (!qp.containsKey('MediaSourceId')) {
           qp['MediaSourceId'] = segs[vIdx + 1];
         }
@@ -1485,11 +1441,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       qp['AudioCodec'] = 'aac';
       qp['MaxAudioChannels'] = '2';
       qp['AudioBitRate'] = '192000';
-      if (!hasSub) {
-        qp['VideoCodec'] = 'copy';
-      } else {
-        qp.removeWhere((k, _) => k.toLowerCase() == 'videocodec');
-      }
       qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
 
@@ -1498,7 +1449,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       RegExp(r'(api_key=)[^&]+', caseSensitive: false),
       r'$1***',
     );
-    debugPrint('[Go2Tv.Relay] Upstream URL (codec=$detectedCodec sub=${hasSub ? subtitleIndex : "off"}): $maskedUrl');
+    debugPrint('[Go2Tv.Relay] Browser URL (codec=$detectedCodec): $maskedUrl');
     return finalUrl;
   }
 

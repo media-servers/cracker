@@ -362,6 +362,31 @@ class WifiDiscoveryHelper(context: Context) {
         return null
     }
 
+    fun getTailscaleIpv4(): String? {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = (iface.name ?: "").lowercase(Locale.US)
+                val isTunOrTs = name.startsWith("tun") || name.contains("tailscale") || name.startsWith("utun")
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement() as? Inet4Address ?: continue
+                    if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    if (isTailscaleIp(ip) && (isTunOrTs || ip.startsWith("100."))) {
+                        Log.i(TAG, "Tailscale IPv4 detected on ${iface.name} -> $ip")
+                        return ip
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "getTailscaleIpv4 failed: ${e.message}")
+        }
+        return null
+    }
+
     private fun findBestLanOrHotspotIp(): Pair<String, String>? {
         var tier1Wifi: Pair<String, String>? = null       // wlan0, eth0, en0
         var tier2Hotspot: Pair<String, String>? = null    // ap0, wlan1, swlan0, softap0, wlan2
