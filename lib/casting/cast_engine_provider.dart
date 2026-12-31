@@ -389,7 +389,10 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final isPlaying = payload['isPlaying'] == true;
     final buffering = payload['buffering'] == true;
     final pos = (payload['position'] as num?)?.toDouble() ?? state.positionSec;
-    final dur = (payload['duration'] as num?)?.toDouble() ?? state.durationSec;
+    final reportedDur = (payload['duration'] as num?)?.toDouble() ?? 0.0;
+    final dur = _fallbackDurationSec > 0
+        ? _fallbackDurationSec
+        : (reportedDur > state.durationSec ? reportedDur : state.durationSec);
     final vol = (payload['volume'] as num?)?.toDouble() ?? state.volume;
     final muted = payload['muted'] == true;
     final nextState = buffering ? 'BUFFERING' : (isPlaying ? 'PLAYING' : 'PAUSED');
@@ -706,6 +709,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     try {
       if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
         final branding = ref.read(brandingProvider);
+        final totalDur = _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec;
         final res = await _channel.invokeMapMethod<String, dynamic>('startGo2TvServer', {
           'upstreamUrl': effectiveUpstream,
           'title': _activeTitle,
@@ -717,6 +721,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'audioCodec': audioCodec,
           'audioStreamPos': audioPos < 0 ? 0 : audioPos,
           'startSec': state.positionSec,
+          'totalDurationSec': totalDur,
         });
         if (res == null) {
           state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');

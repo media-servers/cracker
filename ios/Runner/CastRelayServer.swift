@@ -28,6 +28,7 @@ final class CastRelayServer {
     private var mediaVersion: Int = 1
     private var subtitleVersion: Int = 1
     private var subtitleEnabled: Bool = false
+    private var totalDurationSec: Double = 0
 
     private var audioEngine: AVAudioEngine?
     private var silentSourceNode: AVAudioSourceNode?
@@ -55,6 +56,7 @@ final class CastRelayServer {
         subtitleUpstreamUrl: String?,
         preferredHostname: String? = nil,
         customLogoPath: String? = nil,
+        totalDurationSec: Double = 0,
         completion: @escaping (Result<[String: Any?], Error>) -> Void
     ) {
         queue.async {
@@ -62,6 +64,9 @@ final class CastRelayServer {
             self.upstreamUrl = upstreamUrl
             if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
                 self.mediaTitle = t
+            }
+            if totalDurationSec.isFinite && totalDurationSec > 0 {
+                self.totalDurationSec = totalDurationSec
             }
             self.subtitleUpstreamUrl = isBurnedSub ? nil : subtitleUpstreamUrl
             self.subtitleEnabled = !isBurnedSub && !(subtitleUpstreamUrl ?? "").isEmpty

@@ -308,12 +308,12 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                       ),
                       const SizedBox(height: 8),
                       if (state.browserUrl != null || (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)) ...[
-                        if (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)
+                        if (state.browserUrl != null)
                           Row(
                             children: [
                               Expanded(
                                 child: SelectableText(
-                                  state.mdnsUrl!,
+                                  state.browserUrl!,
                                   style: theme.textTheme.titleSmall?.copyWith(
                                     fontFamily: 'monospace',
                                     fontWeight: FontWeight.w700,
@@ -322,28 +322,39 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Copy URL',
+                                tooltip: 'Copy LAN IP URL',
                                 icon: const Icon(IconsaxPlusLinear.copy, size: 18),
-                                onPressed: () => _copy(state.mdnsUrl!, 'Relay URL'),
+                                onPressed: () => _copy(state.browserUrl!, 'LAN Relay URL'),
                               ),
                             ],
                           ),
-                        if (state.browserUrl != null)
+                        if (state.mdnsUrl != null && state.mdnsUrl!.isNotEmpty)
                           Row(
                             children: [
                               Expanded(
-                                child: SelectableText(
-                                  state.browserUrl!,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    fontFamily: 'monospace',
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SelectableText(
+                                      state.mdnsUrl!,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontFamily: 'monospace',
+                                        color: theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Same Wi-Fi (no VPN)',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurfaceVariant.withAlpha(180),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Copy fallback IP URL',
+                                tooltip: 'Copy .local URL',
                                 icon: const Icon(IconsaxPlusLinear.copy, size: 18),
-                                onPressed: () => _copy(state.browserUrl!, 'Fallback URL'),
+                                onPressed: () => _copy(state.mdnsUrl!, '.local URL'),
                               ),
                             ],
                           ),

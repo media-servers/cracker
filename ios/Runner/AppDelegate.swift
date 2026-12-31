@@ -52,12 +52,14 @@ import workmanager_apple
         let subUrl = args?["subtitleUpstreamUrl"] as? String
         let mdnsHostname = args?["mdnsHostname"] as? String
         let customLogoPath = args?["customLogoPath"] as? String
+        let totalDurationSec = (args?["totalDurationSec"] as? NSNumber)?.doubleValue ?? 0
         CastRelayServer.shared.startOrUpdate(
           upstreamUrl: upstreamUrl,
           title: title,
           subtitleUpstreamUrl: subUrl,
           preferredHostname: mdnsHostname,
-          customLogoPath: customLogoPath
+          customLogoPath: customLogoPath,
+          totalDurationSec: totalDurationSec
         ) { res in
           DispatchQueue.main.async {
             switch res {

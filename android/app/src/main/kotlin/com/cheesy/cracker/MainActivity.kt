@@ -144,6 +144,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val audioCodec = call.argument<String>("audioCodec")
                     val audioStreamPos = call.argument<Int>("audioStreamPos")
                     val startSec = call.argument<Double>("startSec") ?: 0.0
+                    val totalDurationSec = call.argument<Double>("totalDurationSec") ?: 0.0
                     go2TvExecutor.execute {
                         try {
                             val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
@@ -164,6 +165,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     audioCodec = audioCodec,
                                     audioStreamPos = audioStreamPos,
                                     startSec = startSec,
+                                    totalDurationSec = totalDurationSec,
                                 ).toMutableMap()
                                 val boundPort = (info["boundPort"] as? Int) ?: 0
                                 val mdnsName = if (boundPort > 0) {

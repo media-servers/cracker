@@ -93,6 +93,7 @@ class Go2TvHttpServer(
     @Volatile var audioCodec: String? = null
     @Volatile var audioStreamPos: Int? = null
     @Volatile var startSec: Double = 0.0
+    @Volatile var totalDurationSec: Double = 0.0
     @Volatile private var activeFfmpegSession: FFmpegSession? = null
     private val ffmpegLock = Any()
 
@@ -125,11 +126,16 @@ class Go2TvHttpServer(
     }
 
     fun setRelaySeek(positionSec: Double) {
-        this.startSec = if (positionSec.isFinite() && positionSec >= 0.0) positionSec else 0.0
+        val target = if (positionSec.isFinite() && positionSec >= 0.0) positionSec else 0.0
+        this.startSec = target
+        this.syncPositionSec = target
         cancelActiveFfmpeg()
         mediaVersion++
+        if (subtitleEnabled) {
+            subtitleVersion++
+        }
         syncUpdatedAt = System.currentTimeMillis()
-        recordLog("Relay seek updated: startSec=${String.format(Locale.US, "%.1f", this.startSec)} mediaVer=$mediaVersion")
+        recordLog("Relay seek updated: startSec=${String.format(Locale.US, "%.1f", target)} mediaVer=$mediaVersion")
     }
 
     fun setRelayTracks(
@@ -280,6 +286,7 @@ class Go2TvHttpServer(
         audioCodec: String? = null,
         audioStreamPos: Int? = null,
         startSec: Double = 0.0,
+        totalDurationSec: Double = 0.0,
     ): Map<String, Any?> {
         cancelActiveFfmpeg()
         val isBurnedSub = upstreamUrl.contains("SubtitleMethod=Encode", ignoreCase = true)
@@ -287,6 +294,9 @@ class Go2TvHttpServer(
         this.audioCodec = audioCodec
         this.audioStreamPos = audioStreamPos
         this.startSec = if (startSec.isFinite() && startSec >= 0.0) startSec else 0.0
+        if (totalDurationSec.isFinite() && totalDurationSec > 0.0) {
+            this.totalDurationSec = totalDurationSec
+        }
         this.subtitleUpstreamUrl = if (isBurnedSub) null else subtitleUpstreamUrl?.takeIf { it.isNotBlank() }
         this.subtitleText = if (isBurnedSub) null else subtitleText
         this.subtitleEnabled = !isBurnedSub && (this.subtitleUpstreamUrl != null || this.subtitleText != null)
@@ -519,7 +529,45 @@ class Go2TvHttpServer(
                 return
             }
 
-            // 1b. SyncPlay Web Relay endpoints: GET /sync/state & POST /sync/action
+            // 1b. SyncPlay & Seek Web Relay endpoints: GET /sync/state, POST /sync/action, POST /seek
+            if (segments.size == 1 && segments[0] == "seek") {
+                val corsHeaders = mapOf(
+                    "Cache-Control" to "no-store",
+                    "Access-Control-Allow-Origin" to "*",
+                    "Access-Control-Allow-Methods" to "POST, OPTIONS",
+                    "Access-Control-Allow-Headers" to "Content-Type",
+                )
+                if (method == "OPTIONS") {
+                    writeSimpleResponse(out, 204, "text/plain", ByteArray(0), headOnly = true, extraHeaders = corsHeaders)
+                    return
+                }
+                if (method == "POST") {
+                    val contentLen = (headers["content-length"]?.trim()?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                    val bodyBuf = ByteArray(contentLen)
+                    var readTotal = 0
+                    while (readTotal < contentLen) {
+                        val n = input.read(bodyBuf, readTotal, contentLen - readTotal)
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                    val bodyStr = String(bodyBuf, 0, readTotal, StandardCharsets.UTF_8)
+                    val posMatch = Regex("\"positionSec\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)").find(bodyStr)
+                    val targetSec = posMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: syncPositionSec
+                    setRelaySeek(targetSec)
+                    onSyncAction?.invoke("""{"type":"seek","positionSec":$targetSec}""")
+                    recordLog("POST /seek ($targetSec s) from $remoteIp -> 200 (mediaVer=$mediaVersion)")
+                    val respJson = """{"ok":true,"mediaVersion":$mediaVersion,"startSec":$startSec}"""
+                    writeSimpleResponse(
+                        out,
+                        200,
+                        "application/json; charset=utf-8",
+                        respJson.toByteArray(StandardCharsets.UTF_8),
+                        extraHeaders = corsHeaders,
+                    )
+                    return
+                }
+            }
+
             if (segments.size == 2 && segments[0] == "sync" && (segments[1] == "state" || segments[1] == "action")) {
                 val corsHeaders = mapOf(
                     "Cache-Control" to "no-store",
@@ -532,7 +580,7 @@ class Go2TvHttpServer(
                     return
                 }
                 if (segments[1] == "state" && (method == "GET" || method == "HEAD")) {
-                    val json = """{"playing":$syncPlaying,"positionSec":$syncPositionSec,"updatedAt":$syncUpdatedAt,"mediaVersion":$mediaVersion,"subtitleVersion":$subtitleVersion,"subtitleEnabled":$subtitleEnabled}"""
+                    val json = """{"playing":$syncPlaying,"positionSec":$syncPositionSec,"updatedAt":$syncUpdatedAt,"mediaVersion":$mediaVersion,"subtitleVersion":$subtitleVersion,"subtitleEnabled":$subtitleEnabled,"startSec":$startSec,"totalDurationSec":$totalDurationSec,"remuxing":${shouldRemuxAudio()}}"""
                     writeSimpleResponse(
                         out,
                         200,
@@ -752,24 +800,41 @@ class Go2TvHttpServer(
     private fun serveSubtitles(out: OutputStream, asVtt: Boolean, headOnly: Boolean, remoteIp: String) {
         val raw = subtitleText ?: run {
             val subUrl = subtitleUpstreamUrl ?: run {
+                recordLog("Subtitle 404 for $remoteIp (no subtitleUpstreamUrl)")
                 writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
                 return
             }
+            val maskedSub = subUrl.replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
             val conn = (URL(subUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000
                 readTimeout = 15_000
             }
             try {
-                conn.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.readText() ?: ""
+                val preview = text.replace("\r\n", "\n").split('\n').take(2).joinToString(" | ")
+                Log.i(TAG, "Upstream subtitle $maskedSub -> HTTP $status (${text.length} chars) [$preview]")
+                recordLog("Upstream subtitle HTTP $status (${text.length} chars) $maskedSub")
+                if (status !in 200..299 || text.isBlank()) {
+                    writeSimpleResponse(out, 502, "text/plain", "Upstream subtitle error HTTP $status".toByteArray())
+                    return
+                }
+                text
             } finally {
                 conn.disconnect()
             }
         }
         val sanitized = sanitizeSubtitleMarkup(raw)
-        val outText = if (asVtt) srtToVtt(sanitized) else sanitized
+        var outText = if (asVtt) srtToVtt(sanitized) else sanitized
+        if (asVtt && shouldRemuxAudio() && startSec > 0.5) {
+            outText = shiftVttTimestamps(outText, startSec)
+        }
         val bytes = outText.toByteArray(StandardCharsets.UTF_8)
         val ctype = if (asVtt) "text/vtt; charset=utf-8" else "text/srt; charset=utf-8"
-        recordLog("Subtitle (${if (asVtt) "vtt" else "srt"}) served to $remoteIp (${bytes.size} bytes)")
+        val first2 = outText.split('\n').take(2).joinToString(" | ")
+        Log.i(TAG, "Serving /subtitles.vtt ($ctype, ${bytes.size} bytes, offset=$startSec) [$first2]")
+        recordLog("Subtitle (${if (asVtt) "vtt" else "srt"}) served to $remoteIp (${bytes.size} bytes, offset=${String.format(Locale.US, "%.1f", startSec)}s)")
         writeSimpleResponse(
             out = out,
             status = 200,
@@ -1179,6 +1244,65 @@ class Go2TvHttpServer(
         return "WEBVTT\n\n$body"
     }
 
+    private fun parseVttSeconds(ts: String): Double {
+        val parts = ts.trim().split(':')
+        return when (parts.size) {
+            3 -> (parts[0].toDoubleOrNull() ?: 0.0) * 3600.0 +
+                (parts[1].toDoubleOrNull() ?: 0.0) * 60.0 +
+                (parts[2].toDoubleOrNull() ?: 0.0)
+            2 -> (parts[0].toDoubleOrNull() ?: 0.0) * 60.0 +
+                (parts[1].toDoubleOrNull() ?: 0.0)
+            else -> 0.0
+        }
+    }
+
+    private fun formatVttSeconds(sec: Double): String {
+        val clamped = if (sec < 0.0) 0.0 else sec
+        val totalMs = (clamped * 1000.0).toLong()
+        val h = totalMs / 3_600_000L
+        val m = (totalMs % 3_600_000L) / 60_000L
+        val s = (totalMs % 60_000L) / 1000L
+        val ms = totalMs % 1000L
+        return String.format(Locale.US, "%02d:%02d:%02d.%03d", h, m, s, ms)
+    }
+
+    private fun shiftVttTimestamps(vtt: String, offsetSec: Double): String {
+        if (offsetSec <= 0.0) return vtt
+        val cueTimeRegex = Regex("""((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})(.*)""")
+        val blocks = vtt.replace("\r\n", "\n").split(Regex("\n{2,}"))
+        val out = mutableListOf<String>()
+        for (block in blocks) {
+            val trimmed = block.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("WEBVTT") || trimmed.startsWith("NOTE") || trimmed.startsWith("STYLE")) {
+                out.add(trimmed)
+                continue
+            }
+            val lines = trimmed.split('\n').toMutableList()
+            var timingIdx = -1
+            var match: MatchResult? = null
+            for (i in lines.indices) {
+                val m = cueTimeRegex.find(lines[i])
+                if (m != null) {
+                    timingIdx = i
+                    match = m
+                    break
+                }
+            }
+            if (timingIdx == -1 || match == null) {
+                out.add(trimmed)
+                continue
+            }
+            val start = parseVttSeconds(match.groupValues[1]) - offsetSec
+            val end = parseVttSeconds(match.groupValues[2]) - offsetSec
+            if (end <= 0.0) continue
+            val rest = match.groupValues[3]
+            lines[timingIdx] = "${formatVttSeconds(start)} --> ${formatVttSeconds(end)}$rest"
+            out.add(lines.joinToString("\n"))
+        }
+        return if (out.isEmpty()) "WEBVTT\n\n" else "${out.joinToString("\n\n")}\n"
+    }
+
     private fun extensionForType(type: String): String {
         val t = type.lowercase(Locale.US)
         return when {
@@ -1244,6 +1368,10 @@ button:hover{background:#2d2d2d}
 #stage{position:relative;flex:1;min-height:0;display:flex;background:#000}
 video{width:100%;height:100%;background:#000;outline:none;min-height:0}
 video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-height:1.4}
+#seek-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;background:#0b0b0b;border-top:1px solid #222;font-size:12px;font-variant-numeric:tabular-nums}
+#seek-bar.hidden{display:none}
+#seek{flex:1;accent-color:#f59e0b;cursor:pointer}
+#time-label{color:#d1d5db;min-width:110px;text-align:right}
 #unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}
 #unlock-overlay.show{display:flex}
 #unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,0.6)}
@@ -1264,14 +1392,63 @@ video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-heigh
       <button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button>
     </div>
   </div>
+  <div id="seek-bar" class="${if (totalDurationSec > 0.0) "" else "hidden"}">
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+    <span id="time-label">00:00 / 00:00</span>
+  </div>
 </div>
 <script>
+window.MEDIA_DURATION_SEC=$totalDurationSec;
+window.STREAM_OFFSET_SEC=$startSec;
 (function(){
-  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),code='$safeCode';
+  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),code='$safeCode';
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=$mediaVersion,lastSubVer=$subtitleVersion,syncUnlockTimer=null;
-  v.addEventListener('loadedmetadata',function(){
-    if(v.textTracks&&v.textTracks.length>0){v.textTracks[0].mode='showing';}
+  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastSyncAt=0,lastMediaVer=$mediaVersion,lastSubVer=$subtitleVersion,syncUnlockTimer=null;
+  function fmtTime(sec){
+    if(!Number.isFinite(sec)||sec<0)sec=0;
+    const tot=Math.floor(sec),h=Math.floor(tot/3600),m=Math.floor((tot%3600)/60),sc=tot%60;
+    const pad=function(n){return n<10?'0'+n:''+n;};
+    return h>0?(h+':'+pad(m)+':'+pad(sc)):(pad(m)+':'+pad(sc));
+  }
+  function absPos(){return (window.STREAM_OFFSET_SEC||0)+(Number.isFinite(v.currentTime)?v.currentTime:0);}
+  function effDur(){return (window.MEDIA_DURATION_SEC>0)?window.MEDIA_DURATION_SEC:(Number.isFinite(v.duration)?v.duration:0);}
+  function updateTimeline(){
+    const dur=effDur(),pos=Math.min(dur>0?dur:1e9,absPos());
+    if(dur>0){
+      seekBar.classList.remove('hidden');
+      if(!isScrubbing)seekEl.value=Math.round((pos/dur)*1000);
+      timeLbl.textContent=fmtTime(pos)+' / '+fmtTime(dur);
+    }else{
+      timeLbl.textContent=fmtTime(pos)+' / --:--';
+    }
+  }
+  function forceSubShowing(){
+    const tr=document.getElementById('sub-track')||document.getElementById('sub');
+    if(tr&&tr.track){tr.track.mode='showing';}
+    if(v.textTracks&&v.textTracks.length>0){
+      for(let i=0;i<v.textTracks.length;i++){
+        v.textTracks[i].mode=(i===v.textTracks.length-1)?'showing':'disabled';
+      }
+    }
+  }
+  v.addEventListener('loadedmetadata',forceSubShowing);
+  v.addEventListener('load',forceSubShowing);
+  const initTr=document.getElementById('sub-track');
+  if(initTr){initTr.addEventListener('load',forceSubShowing);forceSubShowing();}
+  seekEl.addEventListener('input',function(){
+    isScrubbing=true;
+    const dur=effDur();
+    if(dur>0){
+      const preview=(Number(seekEl.value)/1000)*dur;
+      timeLbl.textContent=fmtTime(preview)+' / '+fmtTime(dur);
+    }
+  });
+  seekEl.addEventListener('change',function(){
+    isScrubbing=false;
+    const dur=effDur();
+    if(dur<=0)return;
+    const target=(Number(seekEl.value)/1000)*dur;
+    fetch('/seek',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({positionSec:target})}).then(function(){pollSyncState();}).catch(function(){});
   });
   function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}
   function hideUnlock(){uWrap.classList.remove('show');}
@@ -1292,6 +1469,7 @@ video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-heigh
     else{pollSyncState();}
   });
   safePlay();
+  updateTimeline();
   function applyRemoteSync(fn){
     isApplyingRemoteSync=true;
     clearTimeout(syncUnlockTimer);
@@ -1299,37 +1477,45 @@ video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-heigh
   }
   function postSyncAction(type){
     if(isApplyingRemoteSync)return;
-    fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});
+    fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:absPos()})}).catch(function(){});
   }
   function applySubtitleTrack(enabled,subVer){
     const old=document.getElementById('sub-track')||document.getElementById('sub');if(old)old.remove();
     if(v.textTracks){for(let i=0;i<v.textTracks.length;i++){v.textTracks[i].mode='disabled';}}
     if(enabled){
       const k=document.createElement('track');k.id='sub-track';k.kind='subtitles';k.srclang='en';k.label='Subtitles';k.src='/subtitles.vtt?v='+subVer;k.default=true;
+      k.addEventListener('load',forceSubShowing);
       v.appendChild(k);
-      if(v.textTracks&&v.textTracks.length>0){v.textTracks[v.textTracks.length-1].mode='showing';}
+      forceSubShowing();
     }
   }
   function pollSyncState(){
     fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){
       if(!st)return;
+      if(typeof st.totalDurationSec==='number'&&st.totalDurationSec>0){
+        window.MEDIA_DURATION_SEC=st.totalDurationSec;
+      }
       if(typeof st.subtitleVersion==='number'&&st.subtitleVersion!==lastSubVer){
         lastSubVer=st.subtitleVersion;
         applySubtitleTrack(!!st.subtitleEnabled,st.subtitleVersion);
       }
       if(typeof st.mediaVersion==='number'&&st.mediaVersion!==lastMediaVer){
         lastMediaVer=st.mediaVersion;
-        const resumePos=(typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0);
+        const nextOffset=(typeof st.startSec==='number'&&st.startSec>=0)?st.startSec:0;
+        window.STREAM_OFFSET_SEC=nextOffset;
+        const resumePos=st.remuxing?0:((typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0));
         const wasPlaying=!v.paused&&!v.ended;
         applyRemoteSync(function(){
           v.src='/stream?v='+st.mediaVersion;
           v.addEventListener('loadedmetadata',function onMeta(){
             v.removeEventListener('loadedmetadata',onMeta);
             if(resumePos>0)v.currentTime=resumePos;
+            forceSubShowing();
             if(wasPlaying)safePlay();
           });
           v.load();
         });
+        updateTimeline();
       }
       if(!st.updatedAt||st.updatedAt<=lastSyncAt)return;
       lastSyncAt=st.updatedAt;
@@ -1339,15 +1525,15 @@ video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-heigh
           if(st.playing)safePlay();else v.pause();
         }
         if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)){
-          if(Math.abs((v.currentTime||0)-st.positionSec)>1.5){
-            v.currentTime=Math.max(0,st.positionSec);
+          if(!st.remuxing&&Math.abs(absPos()-st.positionSec)>1.5){
+            v.currentTime=Math.max(0,st.positionSec-(window.STREAM_OFFSET_SEC||0));
           }
         }
       });
     }).catch(function(){});
   }
   f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});
-  function sendState(){if(!ws||ws.readyState!==1)return;try{ws.send(JSON.stringify({position:Number.isFinite(v.currentTime)?v.currentTime:0,duration:Number.isFinite(v.duration)?v.duration:0,isPlaying:!v.paused&&!v.ended,buffering:buf,volume:Number.isFinite(v.volume)?v.volume:1,muted:v.muted}));}catch(_){}}
+  function sendState(){if(!ws||ws.readyState!==1)return;try{ws.send(JSON.stringify({position:absPos(),duration:effDur(),isPlaying:!v.paused&&!v.ended,buffering:buf,volume:Number.isFinite(v.volume)?v.volume:1,muted:v.muted}));}catch(_){}}
   function setSt(x,ok){s.textContent=x;s.className=ok?'ok':'';}
   function connect(){
     clearTimeout(rt);
@@ -1381,6 +1567,7 @@ video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-heigh
       sendState();
     };
   }
+  v.addEventListener('timeupdate',updateTimeline);
   ['play','pause','ended','seeked','seeking','volumechange','loadedmetadata'].forEach(function(e){
     v.addEventListener(e,function(){
       if(e==='play'||e==='seeked')buf=false;
