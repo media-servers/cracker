@@ -232,8 +232,10 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 "updateSyncState" -> {
                     val playing = call.argument<Boolean>("playing") ?: false
                     val positionSec = call.argument<Double>("positionSec") ?: 0.0
-                    go2TvHttpServer.updateSyncState(playing, positionSec)
-                    result.success(true)
+                    go2TvExecutor.execute {
+                        go2TvHttpServer.updateSyncState(playing, positionSec)
+                        runOnUiThread { result.success(true) }
+                    }
                 }
 
                 "setRelayTracks" -> {
@@ -244,22 +246,26 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val audioCodec = call.argument<String>("audioCodec")
                     val audioStreamPos = call.argument<Int>("audioStreamPos")
                     val startSec = call.argument<Double>("startSec")
-                    go2TvHttpServer.setRelayTracks(
-                        audioIndex = audioIndex,
-                        subtitleIndex = subtitleIndex,
-                        subtitleUrl = subtitleUrl,
-                        upstreamUrlOverride = upstreamUrl,
-                        audioCodec = audioCodec,
-                        audioStreamPos = audioStreamPos,
-                        startSec = startSec,
-                    )
-                    result.success(true)
+                    go2TvExecutor.execute {
+                        go2TvHttpServer.setRelayTracks(
+                            audioIndex = audioIndex,
+                            subtitleIndex = subtitleIndex,
+                            subtitleUrl = subtitleUrl,
+                            upstreamUrlOverride = upstreamUrl,
+                            audioCodec = audioCodec,
+                            audioStreamPos = audioStreamPos,
+                            startSec = startSec,
+                        )
+                        runOnUiThread { result.success(true) }
+                    }
                 }
 
                 "setRelaySeek" -> {
                     val positionSec = call.argument<Double>("positionSec") ?: 0.0
-                    go2TvHttpServer.setRelaySeek(positionSec)
-                    result.success(true)
+                    go2TvExecutor.execute {
+                        go2TvHttpServer.setRelaySeek(positionSec)
+                        runOnUiThread { result.success(true) }
+                    }
                 }
 
                 "sendBrowserCommand" -> {
@@ -281,16 +287,20 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                 }
 
                 "getCastDiagnostics" -> {
-                    val netInfo = wifiDiscoveryHelper.getNetworkInfo()
-                    val ifaceInfo = go2TvHttpServer.getNetworkInterfacesSummary()
-                    val logs = go2TvHttpServer.getDiagnosticLogs()
-                    result.success(
-                        mapOf(
-                            "networkInfo" to netInfo,
-                            "server" to ifaceInfo,
-                            "logs" to logs,
-                        )
-                    )
+                    go2TvExecutor.execute {
+                        val netInfo = wifiDiscoveryHelper.getNetworkInfo()
+                        val ifaceInfo = go2TvHttpServer.getNetworkInterfacesSummary()
+                        val logs = go2TvHttpServer.getDiagnosticLogs()
+                        runOnUiThread {
+                            result.success(
+                                mapOf(
+                                    "networkInfo" to netInfo,
+                                    "server" to ifaceInfo,
+                                    "logs" to logs,
+                                )
+                            )
+                        }
+                    }
                 }
 
                 "openCastSettings" -> {

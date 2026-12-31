@@ -779,9 +779,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       );
       return url;
     } on PlatformException catch (e) {
+      if (!state.casting) unawaited(_stopForegroundService());
       state = state.copyWith(loading: false, error: e.message ?? 'Native Cast server error.');
       return null;
     } catch (e) {
+      if (!state.casting) unawaited(_stopForegroundService());
       state = state.copyWith(loading: false, error: 'Cast server failed: $e');
       return null;
     }

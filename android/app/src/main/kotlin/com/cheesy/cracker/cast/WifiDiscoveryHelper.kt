@@ -332,13 +332,42 @@ class WifiDiscoveryHelper(context: Context) {
     }
 
     fun getPhysicalWifiLanIp(): String? {
-        val net = ensureWifiNetwork(waitMs = 1200)
+        // 1. Check active ConnectivityManager Wi-Fi network without blocking if already known
+        val knownNet = wifiNetwork
+        if (knownNet != null) {
+            val lp = connectivityManager.getLinkProperties(knownNet)
+            val cmIp = extractIpv4(lp, excludeTailscale = true)
+            if (!cmIp.isNullOrBlank() && isRfc1918Ipv4(cmIp)) {
+                val ifName = lp?.interfaceName ?: "wlan0"
+                Log.i(TAG, "Relay bound to $ifName -> $cmIp")
+                return cmIp
+            }
+        }
+
+        // 2. Enumerate NetworkInterfaces immediately (covers Wi-Fi client + Mobile Hotspot + Tethering)
+        findBestLanOrHotspotIp()?.let { (ifName, ip) ->
+            Log.i(TAG, "Relay bound to $ifName -> $ip")
+            return ip
+        }
+
+        // 3. Brief wait only if Wi-Fi network callback is still pending and no hotspot interface is up
+        val net = ensureWifiNetwork(waitMs = 300)
         val lp = net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties
         val cmIp = extractIpv4(lp, excludeTailscale = true)
-        if (!cmIp.isNullOrBlank()) return cmIp
+        if (!cmIp.isNullOrBlank() && isRfc1918Ipv4(cmIp)) {
+            val ifName = lp?.interfaceName ?: "wlan0"
+            Log.i(TAG, "Relay bound to $ifName -> $cmIp")
+            return cmIp
+        }
+        return null
+    }
 
-        var preferredLanIp: String? = null
-        var fallbackLanIp: String? = null
+    private fun findBestLanOrHotspotIp(): Pair<String, String>? {
+        var tier1Wifi: Pair<String, String>? = null       // wlan0, eth0, en0
+        var tier2Hotspot: Pair<String, String>? = null    // ap0, wlan1, swlan0, softap0, wlan2
+        var tier3Tether: Pair<String, String>? = null     // rndis0, bt-pan, usb0
+        var tier4Fallback: Pair<String, String>? = null   // any other non-VPN, non-cellular RFC1918
+
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces()
             while (ifaces != null && ifaces.hasMoreElements()) {
@@ -346,24 +375,40 @@ class WifiDiscoveryHelper(context: Context) {
                 if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
                 val name = iface.name ?: continue
                 if (isVpnOrVirtualInterfaceName(name)) continue
+                val lower = name.lowercase(Locale.US)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement() as? Inet4Address ?: continue
                     if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
                     val ip = addr.hostAddress ?: continue
-                    if (isTailscaleIp(ip)) continue
-                    val lower = name.lowercase(Locale.US)
-                    if (lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en")) {
-                        if (preferredLanIp == null) preferredLanIp = ip
-                    } else if (fallbackLanIp == null) {
-                        fallbackLanIp = ip
+                    if (isTailscaleIp(ip) || !isRfc1918Ipv4(ip)) continue
+
+                    when {
+                        lower == "wlan0" || lower == "eth0" || lower == "en0" -> {
+                            if (tier1Wifi == null) tier1Wifi = name to ip
+                        }
+                        lower == "ap0" || lower == "wlan1" || lower == "swlan0" ||
+                            lower == "softap0" || lower == "wlan2" ||
+                            lower.startsWith("ap") || lower.startsWith("softap") -> {
+                            if (tier2Hotspot == null) tier2Hotspot = name to ip
+                        }
+                        lower == "rndis0" || lower == "bt-pan" || lower == "usb0" ||
+                            lower.startsWith("rndis") || lower.startsWith("usb") -> {
+                            if (tier3Tether == null) tier3Tether = name to ip
+                        }
+                        lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en") -> {
+                            if (tier1Wifi == null) tier1Wifi = name to ip
+                        }
+                        else -> {
+                            if (tier4Fallback == null) tier4Fallback = name to ip
+                        }
                     }
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "NetworkInterface enumeration failed: ${e.message}")
         }
-        return preferredLanIp ?: fallbackLanIp
+        return tier1Wifi ?: tier2Hotspot ?: tier3Tether ?: tier4Fallback
     }
 
     fun scanNsdOnWifi(
@@ -869,7 +914,10 @@ class WifiDiscoveryHelper(context: Context) {
                 val name = iface.name ?: continue
                 if (isVpnOrVirtualInterfaceName(name)) continue
                 val lower = name.lowercase(Locale.US)
-                if (lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en")) {
+                if (lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en") ||
+                    lower.startsWith("ap") || lower.startsWith("swlan") || lower.startsWith("softap") ||
+                    lower.startsWith("rndis") || lower == "bt-pan" || lower.startsWith("usb")
+                ) {
                     return iface
                 }
             }
@@ -889,7 +937,18 @@ class WifiDiscoveryHelper(context: Context) {
             lower.startsWith("ipsec") ||
             lower.startsWith("lo") ||
             lower.startsWith("rmnet") ||
-            lower.startsWith("ccmni")
+            lower.startsWith("ccmni") ||
+            lower.startsWith("pdp")
+    }
+
+    private fun isRfc1918Ipv4(ip: String): Boolean {
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        return a == 10 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31)
     }
 
     private fun describeSkippedVpnInterfaces(): String {

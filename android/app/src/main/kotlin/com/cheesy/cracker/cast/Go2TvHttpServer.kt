@@ -30,8 +30,10 @@ import java.util.Base64
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -95,7 +97,12 @@ class Go2TvHttpServer(
     @Volatile var startSec: Double = 0.0
     @Volatile var totalDurationSec: Double = 0.0
     @Volatile private var activeFfmpegSession: FFmpegSession? = null
+    @Volatile private var activeSessionLatch: CountDownLatch? = null
+    @Volatile private var activePipeIn: FileInputStream? = null
+    @Volatile private var activePipePath: String? = null
+    @Volatile private var activeClientOut: OutputStream? = null
     private val ffmpegLock = Any()
+    private val remuxStartLock = Any()
 
     var onBrowserConnectedChanged: ((Boolean) -> Unit)? = null
     var onBrowserState: ((String) -> Unit)? = null
@@ -113,15 +120,35 @@ class Go2TvHttpServer(
         return codec != "aac" && codec != "mp3" && codec != "mp4a"
     }
 
-    private fun cancelActiveFfmpeg() {
-        val session = synchronized(ffmpegLock) {
-            val s = activeFfmpegSession
+    private fun cancelActiveFfmpeg(waitMs: Long = 1500L) {
+        val session: FFmpegSession?
+        val latch: CountDownLatch?
+        val pipeIn: FileInputStream?
+        val pipePath: String?
+        val clientOut: OutputStream?
+        synchronized(ffmpegLock) {
+            session = activeFfmpegSession
+            latch = activeSessionLatch
+            pipeIn = activePipeIn
+            pipePath = activePipePath
+            clientOut = activeClientOut
             activeFfmpegSession = null
-            s
+            activeSessionLatch = null
+            activePipeIn = null
+            activePipePath = null
+            activeClientOut = null
         }
+        runCatching { pipeIn?.close() }
+        runCatching { clientOut?.close() }
         if (session != null) {
             runCatching { FFmpegKit.cancel(session.sessionId) }
             recordLog("Cancelled active FFmpeg session #${session.sessionId}")
+        }
+        if (pipePath != null) {
+            runCatching { FFmpegKitConfig.closeFFmpegPipe(pipePath) }
+        }
+        if (latch != null && waitMs > 0) {
+            runCatching { latch.await(waitMs, TimeUnit.MILLISECONDS) }
         }
     }
 
@@ -898,74 +925,81 @@ class Go2TvHttpServer(
             return
         }
 
-        cancelActiveFfmpeg()
-        val pipePath = FFmpegKitConfig.registerNewFFmpegPipe(ctx)
-        val seekSec = startSec
+        val pipePath: String
+        val seekSec: Double
         val args = mutableListOf<String>()
-        if (seekSec > 0.5) {
-            args.add("-ss")
-            args.add(String.format(Locale.US, "%.2f", seekSec))
-        }
-        args.addAll(
-            listOf(
-                "-reconnect", "1",
-                "-reconnect_streamed", "1",
-                "-reconnect_delay_max", "5",
-                "-i", upstream,
-                "-map", "0:v:0",
-            ),
-        )
-        val aPos = audioStreamPos
-        if (aPos != null && aPos >= 0) {
-            args.addAll(listOf("-map", "0:a:$aPos?"))
-        } else {
-            args.addAll(listOf("-map", "0:a:0?"))
-        }
-        args.addAll(
-            listOf(
-                "-c:v", "copy",
-                "-c:a", "aac",
-                "-ac", "2",
-                "-b:a", "192k",
-                "-ar", "48000",
-                "-f", "mp4",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-y",
-                pipePath,
-            ),
-        )
-
-        val maskedCmd = args.joinToString(" ") { arg ->
-            arg.replace(Regex("(?i)(api_key=)[^&\\s]+"), "$1***")
-        }
-        Log.i(TAG, "Starting on-device AAC remux for $remoteIp (audioCodec=$audioCodec): ffmpeg $maskedCmd")
-        recordLog("On-device AAC remux (codec=${audioCodec ?: "unknown"}, ss=${String.format(Locale.US, "%.1f", seekSec)}): $maskedCmd")
-
-        val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
-            .append("Access-Control-Allow-Origin: *\r\n")
-            .append("Content-Type: video/mp4\r\n")
-            .append("Accept-Ranges: none\r\n")
-            .append("contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
-            .append("transferMode.dlna.org: Streaming\r\n")
-        if (subtitleUpstreamUrl != null || subtitleText != null) {
-            val host = requestHostHeader ?: "$boundIp:$boundPort"
-            sb.append("CaptionInfo.sec: http://$host/$secret/sub.srt\r\n")
-        }
-        sb.append("Connection: close\r\n\r\n")
-        out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
-        out.flush()
-
+        val latch = CountDownLatch(1)
         var session: FFmpegSession? = null
-        var pipeIn: FileInputStream? = null
-        try {
+
+        synchronized(remuxStartLock) {
+            cancelActiveFfmpeg(waitMs = 1500L)
+            pipePath = FFmpegKitConfig.registerNewFFmpegPipe(ctx)
+            seekSec = startSec
+            if (seekSec > 0.5) {
+                args.add("-ss")
+                args.add(String.format(Locale.US, "%.2f", seekSec))
+            }
+            args.addAll(
+                listOf(
+                    "-nostats",
+                    "-threads", "2",
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "5",
+                    "-i", upstream,
+                    "-map", "0:v:0",
+                ),
+            )
+            val aPos = audioStreamPos
+            if (aPos != null && aPos >= 0) {
+                args.addAll(listOf("-map", "0:a:$aPos?"))
+            } else {
+                args.addAll(listOf("-map", "0:a:0?"))
+            }
+            args.addAll(
+                listOf(
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-ac", "2",
+                    "-b:a", "192k",
+                    "-ar", "48000",
+                    "-f", "mp4",
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                    "-y",
+                    pipePath,
+                ),
+            )
+
+            val maskedCmd = args.joinToString(" ") { arg ->
+                arg.replace(Regex("(?i)(api_key=)[^&\\s]+"), "$1***")
+            }
+            Log.i(TAG, "Starting on-device AAC remux for $remoteIp (audioCodec=$audioCodec): ffmpeg $maskedCmd")
+            recordLog("On-device AAC remux (codec=${audioCodec ?: "unknown"}, ss=${String.format(Locale.US, "%.1f", seekSec)}): $maskedCmd")
+
+            val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
+                .append("Access-Control-Allow-Origin: *\r\n")
+                .append("Content-Type: video/mp4\r\n")
+                .append("Accept-Ranges: none\r\n")
+                .append("contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+                .append("transferMode.dlna.org: Streaming\r\n")
+            if (subtitleUpstreamUrl != null || subtitleText != null) {
+                val host = requestHostHeader ?: "$boundIp:$boundPort"
+                sb.append("CaptionInfo.sec: http://$host/$secret/sub.srt\r\n")
+            }
+            sb.append("Connection: close\r\n\r\n")
+            out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+
             session = FFmpegKit.executeWithArgumentsAsync(
                 args.toTypedArray(),
                 { completed ->
                     synchronized(ffmpegLock) {
                         if (activeFfmpegSession?.sessionId == completed.sessionId) {
                             activeFfmpegSession = null
+                            activeSessionLatch = null
                         }
                     }
+                    latch.countDown()
                     val rc = completed.returnCode
                     if (ReturnCode.isSuccess(rc)) {
                         Log.i(TAG, "FFmpeg remux #${completed.sessionId} completed cleanly")
@@ -989,9 +1023,20 @@ class Go2TvHttpServer(
             )
             synchronized(ffmpegLock) {
                 activeFfmpegSession = session
+                activeSessionLatch = latch
+                activePipePath = pipePath
+                activeClientOut = out
             }
+        }
 
+        var pipeIn: FileInputStream? = null
+        try {
             pipeIn = FileInputStream(pipePath)
+            synchronized(ffmpegLock) {
+                if (activeFfmpegSession?.sessionId == session?.sessionId) {
+                    activePipeIn = pipeIn
+                }
+            }
             val buf = ByteArray(64 * 1024)
             while (true) {
                 val n = pipeIn.read(buf)
@@ -1008,6 +1053,10 @@ class Go2TvHttpServer(
                 synchronized(ffmpegLock) {
                     if (activeFfmpegSession?.sessionId == s.sessionId) {
                         activeFfmpegSession = null
+                        activeSessionLatch = null
+                        activePipeIn = null
+                        activePipePath = null
+                        activeClientOut = null
                     }
                 }
                 runCatching { FFmpegKit.cancel(s.sessionId) }
