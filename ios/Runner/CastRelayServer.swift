@@ -561,13 +561,38 @@ final class CastRelayServer {
         sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
     }
 
+    private func stripTokenAndBuildAuth(_ rawUrl: String) -> (url: String, token: String?) {
+        guard var comp = URLComponents(string: rawUrl) else { return (rawUrl, nil) }
+        var token: String?
+        if let items = comp.queryItems {
+            comp.queryItems = items.filter { item in
+                let lower = item.name.lowercased()
+                if lower == "api_key" || lower == "apikey" {
+                    if token == nil { token = item.value }
+                    return false
+                }
+                return true
+            }
+            if comp.queryItems?.isEmpty == true { comp.queryItems = nil }
+        }
+        return (comp.string ?? rawUrl, token)
+    }
+
     private func proxyStream(connection: NWConnection, method: String, rangeHeader: String?) {
-        guard let raw = upstreamUrl, let url = URL(string: raw) else {
+        guard let raw = upstreamUrl else {
             sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No active stream".utf8))
+            return
+        }
+        let auth = stripTokenAndBuildAuth(raw)
+        guard let url = URL(string: auth.url) else {
+            sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Invalid stream URL".utf8))
             return
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let tok = auth.token, !tok.isEmpty {
+            req.setValue("MediaBrowser Token=\"\(tok)\"", forHTTPHeaderField: "Authorization")
+        }
         if let r = rangeHeader {
             req.setValue(r, forHTTPHeaderField: "Range")
         }
@@ -600,20 +625,40 @@ final class CastRelayServer {
     }
 
     private func proxySubtitle(connection: NWConnection, asVtt: Bool, headOnly: Bool) {
-        guard let raw = subtitleUpstreamUrl, let url = URL(string: raw) else {
+        guard let raw = subtitleUpstreamUrl else {
             sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("No subtitle".utf8))
             return
         }
-        URLSession.shared.dataTask(with: url) { data, _, error in
-            guard let data = data, error == nil else {
+        let vttCandidate = raw.replacingOccurrences(of: #"(?i)/Stream\.srt(?=$|\?)"#, with: "/Stream.vtt", options: .regularExpression)
+        fetchSubtitleCandidate(vttCandidate, fallbackRaw: vttCandidate != raw ? raw : nil, connection: connection, asVtt: asVtt, headOnly: headOnly)
+    }
+
+    private func fetchSubtitleCandidate(_ candidateRaw: String, fallbackRaw: String?, connection: NWConnection, asVtt: Bool, headOnly: Bool) {
+        let auth = stripTokenAndBuildAuth(candidateRaw)
+        guard let url = URL(string: auth.url) else {
+            sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Invalid subtitle URL".utf8))
+            return
+        }
+        var req = URLRequest(url: url)
+        if let tok = auth.token, !tok.isEmpty {
+            req.setValue("MediaBrowser Token=\"\(tok)\"", forHTTPHeaderField: "Authorization")
+        }
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            NSLog("[CastRelayServer] Upstream subtitle %@ -> HTTP %d (%d bytes)", auth.url, status, data?.count ?? 0)
+            if (status == 404 || status == 400), let fb = fallbackRaw {
+                self.fetchSubtitleCandidate(fb, fallbackRaw: nil, connection: connection, asVtt: asVtt, headOnly: headOnly)
+                return
+            }
+            guard status >= 200, status < 300, let data = data, error == nil else {
                 self.sendSimple(connection: connection, status: "502 Bad Gateway", contentType: "text/plain", body: Data("Subtitle fetch failed".utf8))
                 return
             }
-            var text = String(data: data, encoding: .utf8) ?? ""
+            var text = (String(data: data, encoding: .utf8) ?? "").replacingOccurrences(of: "\u{FEFF}", with: "")
             if asVtt && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT") {
                 let converted = text
                     .replacingOccurrences(of: "\r\n", with: "\n")
-                    .replacingOccurrences(of: #"(\d{2}:\d{2}:\d{2}),(\d{3})"#, with: "$1.$2", options: .regularExpression)
+                    .replacingOccurrences(of: #"(\d{1,2}:\d{2}:\d{2}),(\d{3})"#, with: "$1.$2", options: .regularExpression)
                 text = "WEBVTT\n\n\(converted)"
             }
             let mime = asVtt ? "text/vtt; charset=utf-8" : "application/x-subrip; charset=utf-8"

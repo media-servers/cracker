@@ -708,6 +708,39 @@ class Go2TvHttpServer {
         }
     }
 
+    private fun stripTokenAndBuildAuth(rawUrl: String): Pair<String, String?> {
+        val tokenRegex = Regex("""(?i)([?&])(?:api_key|apikey)=([^&]*)""")
+        var token: String? = null
+        val stripped = tokenRegex.replace(rawUrl) { mr ->
+            if (token.isNullOrBlank()) {
+                token = URLDecoder.decode(mr.groupValues[2], "UTF-8")
+            }
+            if (mr.groupValues[1] == "?") "?" else ""
+        }
+            .replace("?&", "?")
+            .trimEnd('?', '&')
+        return stripped to token?.takeIf { it.isNotBlank() }
+    }
+
+    private fun fetchUpstreamSubtitleText(subUrl: String): Triple<Int, String, String> {
+        val (cleanUrl, token) = stripTokenAndBuildAuth(subUrl)
+        val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            if (!token.isNullOrBlank()) {
+                setRequestProperty("Authorization", "MediaBrowser Token=\"$token\"")
+            }
+        }
+        return try {
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.readText() ?: ""
+            Triple(status, text, cleanUrl)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun serveSubtitles(out: OutputStream, asVtt: Boolean, headOnly: Boolean, remoteIp: String) {
         val raw = subtitleText ?: run {
             val subUrl = subtitleUpstreamUrl ?: run {
@@ -715,26 +748,23 @@ class Go2TvHttpServer {
                 writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
                 return
             }
-            val maskedSub = subUrl.replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
-            val conn = (URL(subUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 15_000
+            val vttCandidate = subUrl.replace(Regex("""(?i)/Stream\.srt(?=$|\?)"""), "/Stream.vtt")
+            var (status, text, cleanUsed) = fetchUpstreamSubtitleText(vttCandidate)
+            Log.i(TAG, "Upstream subtitle $cleanUsed -> HTTP $status (${text.toByteArray(StandardCharsets.UTF_8).size} bytes)")
+            recordLog("Upstream subtitle HTTP $status (${text.length} chars) $cleanUsed")
+            if ((status == 404 || status == 400) && vttCandidate != subUrl) {
+                val fallback = fetchUpstreamSubtitleText(subUrl)
+                status = fallback.first
+                text = fallback.second
+                cleanUsed = fallback.third
+                Log.i(TAG, "Upstream subtitle fallback $cleanUsed -> HTTP $status (${text.toByteArray(StandardCharsets.UTF_8).size} bytes)")
+                recordLog("Upstream subtitle fallback HTTP $status (${text.length} chars) $cleanUsed")
             }
-            try {
-                val status = conn.responseCode
-                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.readText() ?: ""
-                val preview = text.replace("\r\n", "\n").split('\n').take(2).joinToString(" | ")
-                Log.i(TAG, "Upstream subtitle $maskedSub -> HTTP $status (${text.length} chars) [$preview]")
-                recordLog("Upstream subtitle HTTP $status (${text.length} chars) $maskedSub")
-                if (status !in 200..299 || text.isBlank()) {
-                    writeSimpleResponse(out, 502, "text/plain", "Upstream subtitle error HTTP $status".toByteArray())
-                    return
-                }
-                text
-            } finally {
-                conn.disconnect()
+            if (status !in 200..299 || text.isBlank()) {
+                writeSimpleResponse(out, 502, "text/plain", "Upstream subtitle error HTTP $status".toByteArray())
+                return
             }
+            text
         }
         val sanitized = sanitizeSubtitleMarkup(raw)
         val outText = if (asVtt) srtToVtt(sanitized) else sanitized
@@ -764,11 +794,15 @@ class Go2TvHttpServer {
         remoteIp: String,
         requestHostHeader: String?,
     ) {
-        val conn = (URL(upstream).openConnection() as HttpURLConnection).apply {
+        val (cleanUrl, token) = stripTokenAndBuildAuth(upstream)
+        val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true
+            if (!token.isNullOrBlank()) {
+                setRequestProperty("Authorization", "MediaBrowser Token=\"$token\"")
+            }
             if (!rangeHeader.isNullOrBlank()) {
                 setRequestProperty("Range", rangeHeader)
             }
@@ -820,11 +854,15 @@ class Go2TvHttpServer {
 
     private fun probeContentType(url: String): String {
         return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            val (cleanUrl, token) = stripTokenAndBuildAuth(url)
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
                 connectTimeout = 4_000
                 readTimeout = 4_000
                 instanceFollowRedirects = true
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "MediaBrowser Token=\"$token\"")
+                }
             }
             try {
                 conn.contentType?.takeIf { it.isNotBlank() } ?: "video/mp4"

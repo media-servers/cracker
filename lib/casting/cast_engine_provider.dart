@@ -1383,6 +1383,25 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     return '';
   }
 
+  String _normalizeApiKeyQueryParam(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.queryParameters.isEmpty) return url;
+    String? token;
+    final qp = <String, String>{};
+    uri.queryParameters.forEach((k, v) {
+      final lower = k.toLowerCase();
+      if (lower == 'api_key' || lower == 'apikey') {
+        token ??= v;
+      } else {
+        qp[k] = v;
+      }
+    });
+    if (token != null && token!.isNotEmpty) {
+      qp['ApiKey'] = token!;
+    }
+    return uri.replace(queryParameters: qp).toString();
+  }
+
   String _buildDirectUpstreamUrl(
     String url, {
     int? audioIndex,
@@ -1403,7 +1422,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       qp['AudioStreamIndex'] = audioIndex.toString();
     }
     qp['Static'] = 'true';
-    return uri.replace(queryParameters: qp).toString();
+    return _normalizeApiKeyQueryParam(uri.replace(queryParameters: qp).toString());
   }
 
   String _buildBrowserHlsOrMp4Url(
@@ -1444,9 +1463,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
 
-    final finalUrl = uri.replace(queryParameters: qp).toString();
+    final finalUrl = _normalizeApiKeyQueryParam(uri.replace(queryParameters: qp).toString());
     final maskedUrl = finalUrl.replaceAll(
-      RegExp(r'(api_key=)[^&]+', caseSensitive: false),
+      RegExp(r'((?:api_key|ApiKey)=)[^&]+', caseSensitive: false),
       r'$1***',
     );
     debugPrint('[Go2Tv.Relay] Browser URL (codec=$detectedCodec): $maskedUrl');
