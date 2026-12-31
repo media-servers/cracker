@@ -681,7 +681,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       _activeTitle = title.trim();
     }
     final mode = overrideMode ?? state.settings.transcodeMode;
-    final effectiveUpstream = _applyTranscodeMode(trimmed, mode);
+    final currentItem = state.currentItem;
+    final selectedAudio = currentItem?.audioTracks
+        .where((t) => t.index == currentItem.selectedAudioIndex)
+        .firstOrNull;
+    final effectiveUpstream = _ensureBrowserSafeAudio(
+      _applyTranscodeMode(trimmed, mode),
+      audioTrack: selectedAudio,
+      audioIndex: currentItem?.selectedAudioIndex,
+      subtitleIndex: currentItem?.selectedSubtitleIndex,
+    );
 
     state = state.copyWith(loading: true, clearError: true);
 
@@ -1150,7 +1159,15 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final uri = Uri.parse(item.upstreamUrl);
     final qp = Map<String, String>.from(uri.queryParameters);
     qp['AudioStreamIndex'] = track.index.toString();
-    final updatedUrl = uri.replace(queryParameters: qp).toString();
+    if (item.selectedSubtitleIndex != null) {
+      qp['SubtitleStreamIndex'] = item.selectedSubtitleIndex.toString();
+    }
+    final updatedUrl = _ensureBrowserSafeAudio(
+      uri.replace(queryParameters: qp).toString(),
+      audioTrack: track,
+      audioIndex: track.index,
+      subtitleIndex: item.selectedSubtitleIndex,
+    );
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = item.copyWith(
       upstreamUrl: updatedUrl,
@@ -1266,6 +1283,45 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       if (state.settings.burnInSubtitles) {
         qp['SubtitleMethod'] = 'Encode';
       }
+    }
+    return uri.replace(queryParameters: qp).toString();
+  }
+
+  String _ensureBrowserSafeAudio(
+    String url, {
+    CastTrackOption? audioTrack,
+    int? audioIndex,
+    int? subtitleIndex,
+  }) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+
+    final rawCodec = audioTrack?.codec?.trim().toLowerCase() ?? '';
+    final labelLower = audioTrack?.label.toLowerCase() ?? '';
+    String detectedCodec = rawCodec;
+    if (detectedCodec.isEmpty && labelLower.isNotEmpty) {
+      for (final c in const ['eac3', 'ac3', 'truehd', 'dts', 'opus', 'flac', 'vorbis', 'mlp', 'pcm', 'aac', 'mp3', 'mp4a']) {
+        if (RegExp('\\b$c\\b').hasMatch(labelLower)) {
+          detectedCodec = c;
+          break;
+        }
+      }
+    }
+
+    const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
+    if (detectedCodec.isEmpty || browserSafeCodecs.contains(detectedCodec)) {
+      return url;
+    }
+
+    final qp = Map<String, String>.from(uri.queryParameters);
+    qp.remove('static');
+    qp['AudioCodec'] = 'aac';
+    qp['MaxAudioChannels'] = '2';
+    if (audioIndex != null && !qp.containsKey('AudioStreamIndex')) {
+      qp['AudioStreamIndex'] = audioIndex.toString();
+    }
+    if (subtitleIndex != null && !qp.containsKey('SubtitleStreamIndex')) {
+      qp['SubtitleStreamIndex'] = subtitleIndex.toString();
     }
     return uri.replace(queryParameters: qp).toString();
   }

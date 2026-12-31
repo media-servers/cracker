@@ -28,7 +28,7 @@ List<Widget> buildBrandingSettingsSection(BuildContext context, WidgetRef ref) {
         label: const Text('Local Relay Hostname'),
         subLabel: Text(hostPreview),
         trailing: const Icon(IconsaxPlusLinear.edit_2, size: 18),
-        onTap: () => _showHostnameDialog(context, branding.relayHostname, notifier),
+        onTap: () => showRelayHostnameDialog(context, branding.relayHostname, notifier),
       ),
       SettingsListTile(
         label: const Text('Launcher Icon Preset'),
@@ -150,7 +150,7 @@ List<Widget> buildBrandingSettingsSection(BuildContext context, WidgetRef ref) {
   );
 }
 
-Future<void> _showHostnameDialog(
+Future<void> showRelayHostnameDialog(
   BuildContext context,
   String currentHostname,
   BrandingNotifier notifier,

@@ -985,7 +985,12 @@ html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-se
 #code{font-family:monospace;background:#1a1a1a;padding:3px 7px;border-radius:6px;border:1px solid #333}
 button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}
 button:hover{background:#2d2d2d}
-video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
+#stage{position:relative;flex:1;min-height:0;display:flex;background:#000}
+video{width:100%;height:100%;background:#000;outline:none;min-height:0}
+#unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}
+#unlock-overlay.show{display:flex}
+#unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,0.6)}
+#unlock:focus,#unlock:hover{outline:none;border-color:#fff;transform:scale(1.03)}
 </style>
 </head>
 <body>
@@ -996,12 +1001,37 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
     <span id="status">Connecting...</span>
     <button id="fs" type="button">Fullscreen</button>
   </div>
-  <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="$safeMedia">$track</video>
+  <div id="stage">
+    <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="$safeMedia">$track</video>
+    <div id="unlock-overlay" role="dialog" aria-label="Unlock Playback">
+      <button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button>
+    </div>
+  </div>
 </div>
 <script>
 (function(){
-  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),code='$safeCode';
+  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),code='$safeCode';
+  v.muted=false;v.playsInline=true;
   let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=1,lastSubVer=1,syncUnlockTimer=null;
+  function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}
+  function hideUnlock(){uWrap.classList.remove('show');}
+  function safePlay(){
+    v.muted=false;
+    const p=v.play();
+    if(p&&typeof p.then==='function'){
+      p.then(function(){hideUnlock();}).catch(function(err){
+        if(err&&err.name==='NotAllowedError'){showUnlock();}
+      });
+    }
+  }
+  uBtn.addEventListener('click',function(){
+    hideUnlock();
+    v.muted=false;
+    const p=v.play();
+    if(p&&typeof p.then==='function'){p.then(function(){pollSyncState();}).catch(function(){});}
+    else{pollSyncState();}
+  });
+  safePlay();
   function applyRemoteSync(fn){
     isApplyingRemoteSync=true;
     clearTimeout(syncUnlockTimer);
@@ -1036,7 +1066,7 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
           v.addEventListener('loadedmetadata',function onMeta(){
             v.removeEventListener('loadedmetadata',onMeta);
             if(resumePos>0)v.currentTime=resumePos;
-            if(wasPlaying)v.play().catch(function(){});
+            if(wasPlaying)safePlay();
           });
           v.load();
         });
@@ -1046,7 +1076,7 @@ video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}
       applyRemoteSync(function(){
         const curPlaying=!v.paused&&!v.ended;
         if(typeof st.playing==='boolean'&&st.playing!==curPlaying){
-          if(st.playing)v.play().catch(function(){});else v.pause();
+          if(st.playing)safePlay();else v.pause();
         }
         if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)){
           if(Math.abs((v.currentTime||0)-st.positionSec)>1.5){

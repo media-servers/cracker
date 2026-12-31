@@ -13,6 +13,7 @@ import 'package:fladder/casting/widgets/dark_remote_screen.dart';
 import 'package:fladder/casting/widgets/extended_sources_sheet.dart';
 import 'package:fladder/models/item_base_model.dart';
 import 'package:fladder/providers/branding_provider.dart';
+import 'package:fladder/screens/settings/widgets/branding_settings_section.dart';
 import 'package:fladder/widgets/shared/cracker_logo.dart';
 import 'package:fladder/providers/api_provider.dart';
 import 'package:fladder/providers/syncplay/syncplay_provider.dart';
@@ -77,7 +78,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
       if (url != null && url.isNotEmpty) {
         final streams = ref.read(playBackModel)?.mediaStreams;
         final audioTracks = streams?.audioStreams
-                .map((a) => CastTrackOption(index: a.index, label: a.displayTitle))
+                .map((a) => CastTrackOption(index: a.index, label: a.displayTitle, codec: a.codec))
                 .toList() ??
             const <CastTrackOption>[];
         final subTracks = streams?.subStreams
@@ -578,6 +579,27 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                 collapsedShape: const Border(),
                 title: Text('Advanced', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                 children: [
+                  Builder(
+                    builder: (ctx) {
+                      final branding = ref.watch(brandingProvider);
+                      final isIos = !kIsWeb && Platform.isIOS;
+                      final hostPreview = isIos
+                          ? 'http://${branding.relayHostname}.local:<port>'
+                          : 'http://${branding.relayHostname}.local';
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Local Relay Hostname'),
+                        subtitle: Text(hostPreview),
+                        trailing: const Icon(IconsaxPlusLinear.edit_2, size: 18),
+                        onTap: () => showRelayHostnameDialog(
+                          ctx,
+                          branding.relayHostname,
+                          ref.read(brandingProvider.notifier),
+                        ),
+                      );
+                    },
+                  ),
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
