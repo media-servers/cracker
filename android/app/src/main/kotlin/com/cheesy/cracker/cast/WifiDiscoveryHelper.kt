@@ -334,7 +334,36 @@ class WifiDiscoveryHelper(context: Context) {
     fun getPhysicalWifiLanIp(): String? {
         val net = ensureWifiNetwork(waitMs = 1200)
         val lp = net?.let { connectivityManager.getLinkProperties(it) } ?: wifiLinkProperties
-        return extractIpv4(lp, excludeTailscale = true)
+        val cmIp = extractIpv4(lp, excludeTailscale = true)
+        if (!cmIp.isNullOrBlank()) return cmIp
+
+        var preferredLanIp: String? = null
+        var fallbackLanIp: String? = null
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val name = iface.name ?: continue
+                if (isVpnOrVirtualInterfaceName(name)) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement() as? Inet4Address ?: continue
+                    if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    if (isTailscaleIp(ip)) continue
+                    val lower = name.lowercase(Locale.US)
+                    if (lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en")) {
+                        if (preferredLanIp == null) preferredLanIp = ip
+                    } else if (fallbackLanIp == null) {
+                        fallbackLanIp = ip
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "NetworkInterface enumeration failed: ${e.message}")
+        }
+        return preferredLanIp ?: fallbackLanIp
     }
 
     fun scanNsdOnWifi(
@@ -563,6 +592,10 @@ class WifiDiscoveryHelper(context: Context) {
         registeredPort = port
         registeredIp = wifiIp
         mdnsRunning = true
+
+        val skippedVpn = describeSkippedVpnInterfaces()
+        val ifaceName = wlanInterface?.name ?: "wlan0"
+        Log.i(TAG, "mDNS/Relay bound to $ifaceName -> $wifiIp ($skippedVpn), advertising $chosenName.local:$port")
 
         // Send initial gratuitous announcement so LAN hosts learn the mapping immediately
         val announce = buildMdnsAResponse("$chosenName.local", ipBytes, txId = 0, cacheFlush = true)
@@ -820,17 +853,65 @@ class WifiDiscoveryHelper(context: Context) {
     private fun resolveWlanInterface(lp: LinkProperties?, wifiIp: String?): NetworkInterface? {
         try {
             val ifName = lp?.interfaceName
-            if (!ifName.isNullOrBlank()) {
+            if (!ifName.isNullOrBlank() && !isVpnOrVirtualInterfaceName(ifName)) {
                 NetworkInterface.getByName(ifName)?.let { return it }
             }
             if (!wifiIp.isNullOrBlank()) {
                 val target = InetAddress.getByName(wifiIp)
-                NetworkInterface.getByInetAddress(target)?.let { return it }
+                NetworkInterface.getByInetAddress(target)?.let {
+                    if (!isVpnOrVirtualInterfaceName(it.name ?: "")) return it
+                }
+            }
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
+                val name = iface.name ?: continue
+                if (isVpnOrVirtualInterfaceName(name)) continue
+                val lower = name.lowercase(Locale.US)
+                if (lower.startsWith("wlan") || lower.startsWith("eth") || lower.startsWith("en")) {
+                    return iface
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "resolveWlanInterface failed: ${e.message}")
         }
         return null
+    }
+
+    private fun isVpnOrVirtualInterfaceName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.startsWith("tun") ||
+            lower.startsWith("ppp") ||
+            lower.startsWith("wg") ||
+            lower.startsWith("utun") ||
+            lower.contains("tailscale") ||
+            lower.startsWith("ipsec") ||
+            lower.startsWith("lo") ||
+            lower.startsWith("rmnet") ||
+            lower.startsWith("ccmni")
+    }
+
+    private fun describeSkippedVpnInterfaces(): String {
+        val skipped = mutableListOf<String>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val name = iface.name ?: continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement() as? Inet4Address ?: continue
+                    val ip = addr.hostAddress ?: continue
+                    if (isVpnOrVirtualInterfaceName(name) || isTailscaleIp(ip)) {
+                        if (!addr.isLoopbackAddress) {
+                            skipped.add("skipped $name -> $ip")
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return if (skipped.isEmpty()) "no VPN interfaces active" else skipped.joinToString(", ")
     }
 
     private fun ensureWifiNetwork(waitMs: Long): Network? {

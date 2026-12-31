@@ -47,7 +47,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private val pendingLocalNetworkCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var requestingLocalNetworkPermission = false
     private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
-    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer()
+    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer { applicationContext }
     private val go2TvExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun ensureLocalNetworkPermission(onResult: (Boolean) -> Unit) {
@@ -141,6 +141,9 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val allowTailscalePeers = call.argument<Boolean>("allowTailscalePeers") ?: false
                     val mdnsHostname = call.argument<String>("mdnsHostname") ?: "cracker"
                     val customLogoPath = call.argument<String>("customLogoPath")
+                    val audioCodec = call.argument<String>("audioCodec")
+                    val audioStreamPos = call.argument<Int>("audioStreamPos")
+                    val startSec = call.argument<Double>("startSec") ?: 0.0
                     go2TvExecutor.execute {
                         try {
                             val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
@@ -158,6 +161,9 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     subtitleText = subtitleText,
                                     artUpstreamUrl = artUpstreamUrl,
                                     allowTailscalePeers = allowTailscalePeers,
+                                    audioCodec = audioCodec,
+                                    audioStreamPos = audioStreamPos,
+                                    startSec = startSec,
                                 ).toMutableMap()
                                 val boundPort = (info["boundPort"] as? Int) ?: 0
                                 val mdnsName = if (boundPort > 0) {
@@ -233,12 +239,24 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val subtitleIndex = call.argument<Int>("subtitleIndex")
                     val subtitleUrl = call.argument<String>("subtitleUrl")
                     val upstreamUrl = call.argument<String>("upstreamUrl")
+                    val audioCodec = call.argument<String>("audioCodec")
+                    val audioStreamPos = call.argument<Int>("audioStreamPos")
+                    val startSec = call.argument<Double>("startSec")
                     go2TvHttpServer.setRelayTracks(
                         audioIndex = audioIndex,
                         subtitleIndex = subtitleIndex,
                         subtitleUrl = subtitleUrl,
                         upstreamUrlOverride = upstreamUrl,
+                        audioCodec = audioCodec,
+                        audioStreamPos = audioStreamPos,
+                        startSec = startSec,
                     )
+                    result.success(true)
+                }
+
+                "setRelaySeek" -> {
+                    val positionSec = call.argument<Double>("positionSec") ?: 0.0
+                    go2TvHttpServer.setRelaySeek(positionSec)
                     result.success(true)
                 }
 

@@ -684,14 +684,21 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final currentItem = state.currentItem;
     final selectedAudio = currentItem?.audioTracks
         .where((t) => t.index == currentItem.selectedAudioIndex)
-        .firstOrNull;
+        .firstOrNull ??
+        currentItem?.audioTracks.firstOrNull;
+    final audioPos = (currentItem != null && selectedAudio != null)
+        ? currentItem.audioTracks.indexWhere((t) => t.index == selectedAudio.index)
+        : 0;
+    final audioCodec = _inferAudioCodec(selectedAudio);
     final effectiveUpstream = _buildMuxedRelayUrl(
       _applyTranscodeMode(trimmed, mode),
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
-      subtitleIndex: currentItem?.selectedSubtitleIndex,
+      subtitleIndex: (!kIsWeb && Platform.isAndroid) ? null : currentItem?.selectedSubtitleIndex,
     );
-    final hasBurnedSub = currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0;
+    final hasBurnedSub = kIsWeb || !Platform.isAndroid
+        ? (currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0)
+        : false;
     final effectiveSubUrl = hasBurnedSub ? null : subtitleUpstreamUrl;
 
     state = state.copyWith(loading: true, clearError: true);
@@ -707,6 +714,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'allowTailscalePeers': state.settings.tailscalePeerCasting,
           'mdnsHostname': branding.relayHostname,
           'customLogoPath': branding.customLogoPath,
+          'audioCodec': audioCodec,
+          'audioStreamPos': audioPos < 0 ? 0 : audioPos,
+          'startSec': state.positionSec,
         });
         if (res == null) {
           state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');
@@ -991,6 +1001,19 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   Future<void> seek(double seconds) async {
     final target = seconds < 0 ? 0.0 : seconds;
+    if (!kIsWeb && Platform.isAndroid && state.isRunning) {
+      final item = state.currentItem;
+      final selectedAudio = item?.audioTracks
+          .where((t) => t.index == item.selectedAudioIndex)
+          .firstOrNull ??
+          item?.audioTracks.firstOrNull;
+      final codec = _inferAudioCodec(selectedAudio);
+      if (codec != 'aac' && codec != 'mp3' && codec != 'mp4a') {
+        try {
+          await _channel.invokeMethod('setRelaySeek', {'positionSec': target});
+        } catch (_) {}
+      }
+    }
     if (state.castingToBrowser) {
       await _sendBrowserCmd('seek', value: target);
     } else if (_dlnaClient.isConnected) {
@@ -1126,6 +1149,17 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     }
   }
 
+  bool _isBitmapSubtitle(CastTrackOption? track) {
+    if (track == null) return false;
+    if (track.isBitmap) return true;
+    final c = track.codec?.trim().toLowerCase() ?? '';
+    return c == 'pgssub' ||
+        c == 'dvdsub' ||
+        c == 'hdmv_pgs_subtitle' ||
+        c == 'dvb_subtitle' ||
+        c == 'vobsub';
+  }
+
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
@@ -1133,15 +1167,24 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         .where((t) => t.index == item.selectedAudioIndex)
         .firstOrNull;
     final subIndex = track?.index;
+    final isBitmap = _isBitmapSubtitle(track);
+    if (isBitmap) {
+      debugPrint(
+        '[Go2Tv.Relay] Image-based subtitle (${track?.codec ?? "bitmap"}) cannot be served as /subtitles.vtt; skipping text track.',
+      );
+    }
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final subUrl = (isAndroid && !isBitmap) ? track?.url : null;
+    final burnInBitmap = isBitmap && state.settings.burnInSubtitles;
     final updatedUrl = _buildMuxedRelayUrl(
       item.upstreamUrl,
       audioTrack: selectedAudio,
       audioIndex: item.selectedAudioIndex,
-      subtitleIndex: subIndex,
+      subtitleIndex: (isAndroid && !burnInBitmap) ? null : subIndex,
     );
     final updated = item.copyWith(
       upstreamUrl: updatedUrl,
-      subtitleUrl: null,
+      subtitleUrl: subUrl,
       selectedSubtitleIndex: subIndex,
     );
     final nextQueue = [...state.queue];
@@ -1152,7 +1195,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': updated.selectedAudioIndex,
           'subtitleIndex': subIndex,
-          'subtitleUrl': null,
+          'subtitleUrl': subUrl,
           'upstreamUrl': updatedUrl,
         });
       } catch (_) {}
@@ -1161,7 +1204,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           state.selectedDevice!,
           upstreamUrl: updatedUrl,
           title: updated.title,
-          subtitleUpstreamUrl: null,
+          subtitleUpstreamUrl: subUrl,
           artUpstreamUrl: updated.artUrl,
           resumePositionSec: state.positionSec,
         );
@@ -1170,7 +1213,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       await startServer(
         upstreamUrl: updatedUrl,
         title: updated.title,
-        subtitleUpstreamUrl: null,
+        subtitleUpstreamUrl: subUrl,
         artUpstreamUrl: updated.artUrl,
       );
     }
@@ -1179,6 +1222,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectAudioTrack(CastTrackOption track) async {
     final item = state.currentItem;
     if (item == null) return;
+    final isAndroid = !kIsWeb && Platform.isAndroid;
     final uri = Uri.parse(item.upstreamUrl);
     final qp = Map<String, String>.from(uri.queryParameters);
     qp['AudioStreamIndex'] = track.index.toString();
@@ -1186,8 +1230,10 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       uri.replace(queryParameters: qp).toString(),
       audioTrack: track,
       audioIndex: track.index,
-      subtitleIndex: item.selectedSubtitleIndex,
+      subtitleIndex: isAndroid ? null : item.selectedSubtitleIndex,
     );
+    final audioPos = item.audioTracks.indexWhere((t) => t.index == track.index);
+    final audioCodec = _inferAudioCodec(track);
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = item.copyWith(
       upstreamUrl: updatedUrl,
@@ -1199,8 +1245,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': track.index,
           'subtitleIndex': item.selectedSubtitleIndex,
-          'subtitleUrl': null,
+          'subtitleUrl': isAndroid ? item.subtitleUrl : null,
           'upstreamUrl': updatedUrl,
+          'audioCodec': audioCodec,
+          'audioStreamPos': audioPos < 0 ? 0 : audioPos,
+          'startSec': state.positionSec,
         });
       } catch (_) {}
       if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
@@ -1208,7 +1257,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           state.selectedDevice!,
           upstreamUrl: updatedUrl,
           title: item.title,
-          subtitleUpstreamUrl: null,
+          subtitleUpstreamUrl: isAndroid ? item.subtitleUrl : null,
           artUpstreamUrl: item.artUrl,
           resumePositionSec: state.positionSec,
         );
@@ -1315,6 +1364,30 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       }
     }
     return uri.replace(queryParameters: qp).toString();
+  }
+
+  String _inferAudioCodec(CastTrackOption? audioTrack) {
+    final rawCodec = audioTrack?.codec?.trim().toLowerCase() ?? '';
+    if (rawCodec.isNotEmpty) return rawCodec;
+    final labelLower = audioTrack?.label.toLowerCase() ?? '';
+    if (labelLower.contains('eac3') || labelLower.contains('ec-3') || labelLower.contains('dd+')) {
+      return 'eac3';
+    } else if (labelLower.contains('ac3') || labelLower.contains('dolby digital')) {
+      return 'ac3';
+    } else if (labelLower.contains('truehd')) {
+      return 'truehd';
+    } else if (labelLower.contains('dts')) {
+      return 'dts';
+    } else if (labelLower.contains('opus')) {
+      return 'opus';
+    } else if (labelLower.contains('flac')) {
+      return 'flac';
+    } else if (labelLower.contains('mp3')) {
+      return 'mp3';
+    } else if (labelLower.contains('aac')) {
+      return 'aac';
+    }
+    return '';
   }
 
   String _buildMuxedRelayUrl(

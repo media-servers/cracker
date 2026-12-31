@@ -230,6 +230,7 @@ final class CastRelayServer {
         let descriptor = NWBrowser.Descriptor.bonjour(type: cleanType, domain: "local.")
         let params = NWParameters()
         params.includePeerToPeer = false
+        params.prohibitedInterfaceTypes = [.cellular, .other]
         let browser = NWBrowser(for: descriptor, using: params)
         var results: [String: [String: Any?]] = [:]
         let lock = NSLock()
@@ -237,14 +238,16 @@ final class CastRelayServer {
         browser.browseResultsChangedHandler = { browseResults, _ in
             for item in browseResults {
                 if case let .service(name, type, domain, _) = item.endpoint {
-                    let conn = NWConnection(to: item.endpoint, using: .tcp)
+                    let tcpParams = NWParameters.tcp
+                    tcpParams.prohibitedInterfaceTypes = [.cellular, .other]
+                    let conn = NWConnection(to: item.endpoint, using: tcpParams)
                     conn.stateUpdateHandler = { state in
                         if case .ready = state {
                             if let path = conn.currentPath,
                                let remote = path.remoteEndpoint,
                                case let .hostPort(host, port) = remote {
                                 let hostStr = "\(host)".components(separatedBy: "%").first ?? ""
-                                if !hostStr.isEmpty {
+                                if !hostStr.isEmpty && !self.isTailscaleIp(hostStr) {
                                     let entry: [String: Any?] = [
                                         "name": name,
                                         "host": hostStr,
@@ -311,6 +314,7 @@ final class CastRelayServer {
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
+            params.prohibitedInterfaceTypes = [.cellular, .other]
             let newListener = try NWListener(using: params, on: nwPort)
             let targetServiceName = self.preferredHostname
             newListener.service = NWListener.Service(name: targetServiceName, type: "_http._tcp")
@@ -544,7 +548,7 @@ final class CastRelayServer {
             return
         }
 
-        if (path == "/subtitle.vtt" || path == "/sub.vtt" || path == "/sub.srt") && (method == "GET" || method == "HEAD") {
+        if (path == "/subtitles.vtt" || path == "/subtitle.vtt" || path == "/sub.vtt" || path == "/sub.srt") && (method == "GET" || method == "HEAD") {
             proxySubtitle(connection: connection, asVtt: path != "/sub.srt", headOnly: method == "HEAD")
             return
         }
@@ -646,36 +650,74 @@ final class CastRelayServer {
 
     // MARK: - Helpers
 
+    private func isVpnOrVirtualInterface(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("tun") ||
+            lower.hasPrefix("ppp") ||
+            lower.hasPrefix("wg") ||
+            lower.hasPrefix("utun") ||
+            lower.contains("tailscale") ||
+            lower.hasPrefix("ipsec") ||
+            lower.hasPrefix("pdp_ip") ||
+            lower.hasPrefix("lo")
+    }
+
+    private func isTailscaleIp(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4,
+              let first = Int(parts[0]),
+              let second = Int(parts[1]) else {
+            return false
+        }
+        return first == 100 && (64...127).contains(second)
+    }
+
     private func getWifiIpv4Address() -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
+        var en0Candidate: (iface: String, ip: String)?
+        var fallbackCandidate: (iface: String, ip: String)?
+        var skippedVpn: [String] = []
+
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let flags = Int32(current.pointee.ifa_flags)
-            let addr = current.pointee.ifa_addr.pointee
-            let name = String(cString: current.pointee.ifa_name)
-            if (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING),
-               (flags & IFF_LOOPBACK) == 0,
-               addr.sa_family == UInt8(AF_INET),
-               name == "en0" {
-                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                getnameinfo(
-                    current.pointee.ifa_addr,
-                    socklen_t(addr.sa_len),
-                    &hostname,
-                    socklen_t(hostname.count),
-                    nil,
-                    0,
-                    NI_NUMERICHOST
-                )
-                let ip = String(cString: hostname)
-                if !ip.isEmpty && !ip.hasPrefix("169.254.") {
-                    return ip
+            if let sa = current.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: current.pointee.ifa_name)
+                if (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING),
+                   (flags & IFF_LOOPBACK) == 0 {
+                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    getnameinfo(
+                        sa,
+                        socklen_t(sa.pointee.sa_len),
+                        &hostname,
+                        socklen_t(hostname.count),
+                        nil,
+                        0,
+                        NI_NUMERICHOST
+                    )
+                    let ip = String(cString: hostname)
+                    if !ip.isEmpty && !ip.hasPrefix("169.254.") {
+                        if isVpnOrVirtualInterface(name) || isTailscaleIp(ip) {
+                            skippedVpn.append("skipped \(name) -> \(ip)")
+                        } else if name == "en0" {
+                            if en0Candidate == nil { en0Candidate = (name, ip) }
+                        } else if name.hasPrefix("en") {
+                            if fallbackCandidate == nil { fallbackCandidate = (name, ip) }
+                        }
+                    }
                 }
             }
             ptr = current.pointee.ifa_next
+        }
+
+        let chosen = en0Candidate ?? fallbackCandidate
+        if let chosen = chosen {
+            let skippedDesc = skippedVpn.isEmpty ? "no VPN interfaces active" : skippedVpn.joined(separator: ", ")
+            NSLog("[CastRelayServer] mDNS/Relay bound to %@ -> %@ (%@)", chosen.iface, chosen.ip, skippedDesc)
+            return chosen.ip
         }
         return nil
     }
@@ -703,17 +745,17 @@ final class CastRelayServer {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let track = hasSub ? "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" src=\"/subtitle.vtt?v=\(subtitleVersion)\" default>" : ""
+        let track = hasSub ? "<track id=\"sub-track\" kind=\"subtitles\" srclang=\"en\" label=\"Subtitles\" src=\"/subtitles.vtt?v=\(subtitleVersion)\" default>" : ""
         let safeHost = resolvedMdnsName ?? preferredHostname
         return """
         <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <link rel="icon" href="/favicon.png">
         <title>\(safeTitle) — \(safeHost).local</title>
-        <style>*{box-sizing:border-box;margin:0;padding:0}html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}#wrap{display:flex;flex-direction:column;height:100%}#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}#stage{position:relative;flex:1;min-height:0;display:flex;background:#000}video{width:100%;height:100%;background:#000;outline:none;min-height:0}#unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}#unlock-overlay.show{display:flex}#unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer}#unlock:focus,#unlock:hover{outline:none;border-color:#fff;transform:scale(1.03)}</style>
+        <style>*{box-sizing:border-box;margin:0;padding:0}html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}#wrap{display:flex;flex-direction:column;height:100%}#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}#stage{position:relative;flex:1;min-height:0;display:flex;background:#000}video{width:100%;height:100%;background:#000;outline:none;min-height:0}video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-height:1.4}#unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}#unlock-overlay.show{display:flex}#unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer}#unlock:focus,#unlock:hover{outline:none;border-color:#fff;transform:scale(1.03)}</style>
         </head><body><div id="wrap"><div id="bar"><span id="title">\(safeTitle)</span><button id="fs" type="button">Fullscreen</button></div>
         <div id="stage"><video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="/stream?v=\(mediaVersion)">\(track)</video>
         <div id="unlock-overlay" role="dialog" aria-label="Unlock Playback"><button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button></div></div></div>
-        <script>(function(){const v=document.getElementById('v'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock');v.muted=false;v.playsInline=true;let isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=\(mediaVersion),lastSubVer=\(subtitleVersion),t=null;function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}function hideUnlock(){uWrap.classList.remove('show');}function safePlay(){v.muted=false;const p=v.play();if(p&&typeof p.then==='function'){p.then(function(){hideUnlock();}).catch(function(err){if(err&&err.name==='NotAllowedError')showUnlock();});}}uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;const p=v.play();if(p&&typeof p.then==='function'){p.then(function(){poll();}).catch(function(){});}else{poll();}});safePlay();function apply(fn){isApplyingRemoteSync=true;clearTimeout(t);try{fn();}finally{t=setTimeout(function(){isApplyingRemoteSync=false;},350);}}function post(type){if(isApplyingRemoteSync)return;fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});}function setSub(en,ver){const o=document.getElementById('sub');if(o)o.remove();if(v.textTracks){for(let i=0;i<v.textTracks.length;i++)v.textTracks[i].mode='disabled';}if(en){const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src='/subtitle.vtt?v='+ver;k.default=true;v.appendChild(k);if(v.textTracks&&v.textTracks.length>0)v.textTracks[v.textTracks.length-1].mode='showing';}}function poll(){fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st)return;if(typeof st.subtitleVersion==='number'&&st.subtitleVersion!==lastSubVer){lastSubVer=st.subtitleVersion;setSub(!!st.subtitleEnabled,st.subtitleVersion);}if(typeof st.mediaVersion==='number'&&st.mediaVersion!==lastMediaVer){lastMediaVer=st.mediaVersion;const pos=(typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0);const wp=!v.paused&&!v.ended;apply(function(){v.src='/stream?v='+st.mediaVersion;v.addEventListener('loadedmetadata',function m(){v.removeEventListener('loadedmetadata',m);if(pos>0)v.currentTime=pos;if(wp)safePlay();});v.load();});}if(!st.updatedAt||st.updatedAt<=lastSyncAt)return;lastSyncAt=st.updatedAt;apply(function(){const cur=!v.paused&&!v.ended;if(typeof st.playing==='boolean'&&st.playing!==cur){if(st.playing)safePlay();else v.pause();}if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)&&Math.abs((v.currentTime||0)-st.positionSec)>1.5){v.currentTime=Math.max(0,st.positionSec);}});}).catch(function(){});}f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});['play','pause','seeked'].forEach(function(e){v.addEventListener(e,function(){post(e==='seeked'?'seek':e);});});setInterval(poll,1000);})();</script>
+        <script>(function(){const v=document.getElementById('v'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock');v.muted=false;v.playsInline=true;v.addEventListener('loadedmetadata',function(){if(v.textTracks&&v.textTracks.length>0)v.textTracks[0].mode='showing';});let isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=\(mediaVersion),lastSubVer=\(subtitleVersion),t=null;function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}function hideUnlock(){uWrap.classList.remove('show');}function safePlay(){v.muted=false;const p=v.play();if(p&&typeof p.then==='function'){p.then(function(){hideUnlock();}).catch(function(err){if(err&&err.name==='NotAllowedError')showUnlock();});}}uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;const p=v.play();if(p&&typeof p.then==='function'){p.then(function(){poll();}).catch(function(){});}else{poll();}});safePlay();function apply(fn){isApplyingRemoteSync=true;clearTimeout(t);try{fn();}finally{t=setTimeout(function(){isApplyingRemoteSync=false;},350);}}function post(type){if(isApplyingRemoteSync)return;fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});}function setSub(en,ver){const o=document.getElementById('sub-track')||document.getElementById('sub');if(o)o.remove();if(v.textTracks){for(let i=0;i<v.textTracks.length;i++)v.textTracks[i].mode='disabled';}if(en){const k=document.createElement('track');k.id='sub-track';k.kind='subtitles';k.srclang='en';k.label='Subtitles';k.src='/subtitles.vtt?v='+ver;k.default=true;v.appendChild(k);if(v.textTracks&&v.textTracks.length>0)v.textTracks[v.textTracks.length-1].mode='showing';}}function poll(){fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){if(!st)return;if(typeof st.subtitleVersion==='number'&&st.subtitleVersion!==lastSubVer){lastSubVer=st.subtitleVersion;setSub(!!st.subtitleEnabled,st.subtitleVersion);}if(typeof st.mediaVersion==='number'&&st.mediaVersion!==lastMediaVer){lastMediaVer=st.mediaVersion;const pos=(typeof st.positionSec==='number'&&st.positionSec>0)?st.positionSec:(v.currentTime||0);const wp=!v.paused&&!v.ended;apply(function(){v.src='/stream?v='+st.mediaVersion;v.addEventListener('loadedmetadata',function m(){v.removeEventListener('loadedmetadata',m);if(pos>0)v.currentTime=pos;if(wp)safePlay();});v.load();});}if(!st.updatedAt||st.updatedAt<=lastSyncAt)return;lastSyncAt=st.updatedAt;apply(function(){const cur=!v.paused&&!v.ended;if(typeof st.playing==='boolean'&&st.playing!==cur){if(st.playing)safePlay();else v.pause();}if(typeof st.positionSec==='number'&&Number.isFinite(st.positionSec)&&Math.abs((v.currentTime||0)-st.positionSec)>1.5){v.currentTime=Math.max(0,st.positionSec);}});}).catch(function(){});}f.addEventListener('click',function(){if(!document.fullscreenElement){(document.documentElement.requestFullscreen||v.requestFullscreen||function(){}).call(v);}else{document.exitFullscreen();}});['play','pause','seeked'].forEach(function(e){v.addEventListener(e,function(){post(e==='seeked'?'seek':e);});});setInterval(poll,1000);})();</script>
         </body></html>
         """
     }

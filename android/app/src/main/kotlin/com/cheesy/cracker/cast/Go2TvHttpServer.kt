@@ -1,9 +1,16 @@
 package com.cheesy.cracker.cast
 
+import android.content.Context
 import android.util.Log
+import com.antonkarpenko.ffmpegkit.FFmpegKit
+import com.antonkarpenko.ffmpegkit.FFmpegKitConfig
+import com.antonkarpenko.ffmpegkit.FFmpegSession
+import com.antonkarpenko.ffmpegkit.Level
+import com.antonkarpenko.ffmpegkit.ReturnCode
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -39,7 +46,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   receiver), `GET /ws?code=<code>` (RFC 6455 WebSocket sync), and
  *   `/<secret>/media|sub.srt|sub.vtt|art.jpg` with byte-range seek and DLNA headers.
  */
-class Go2TvHttpServer {
+class Go2TvHttpServer(
+    private val contextProvider: (() -> Context)? = null,
+) {
     companion object {
         private const val TAG = "Go2TvHttp"
         const val PORT_RANGE_START = 3500
@@ -81,6 +90,11 @@ class Go2TvHttpServer {
     @Volatile var mediaVersion: Int = 1
     @Volatile var subtitleVersion: Int = 1
     @Volatile var subtitleEnabled: Boolean = false
+    @Volatile var audioCodec: String? = null
+    @Volatile var audioStreamPos: Int? = null
+    @Volatile var startSec: Double = 0.0
+    @Volatile private var activeFfmpegSession: FFmpegSession? = null
+    private val ffmpegLock = Any()
 
     var onBrowserConnectedChanged: ((Boolean) -> Unit)? = null
     var onBrowserState: ((String) -> Unit)? = null
@@ -92,13 +106,53 @@ class Go2TvHttpServer {
         syncUpdatedAt = System.currentTimeMillis()
     }
 
+    private fun shouldRemuxAudio(): Boolean {
+        if (contextProvider == null) return false
+        val codec = audioCodec?.trim()?.lowercase(Locale.US) ?: ""
+        return codec != "aac" && codec != "mp3" && codec != "mp4a"
+    }
+
+    private fun cancelActiveFfmpeg() {
+        val session = synchronized(ffmpegLock) {
+            val s = activeFfmpegSession
+            activeFfmpegSession = null
+            s
+        }
+        if (session != null) {
+            runCatching { FFmpegKit.cancel(session.sessionId) }
+            recordLog("Cancelled active FFmpeg session #${session.sessionId}")
+        }
+    }
+
+    fun setRelaySeek(positionSec: Double) {
+        this.startSec = if (positionSec.isFinite() && positionSec >= 0.0) positionSec else 0.0
+        cancelActiveFfmpeg()
+        mediaVersion++
+        syncUpdatedAt = System.currentTimeMillis()
+        recordLog("Relay seek updated: startSec=${String.format(Locale.US, "%.1f", this.startSec)} mediaVer=$mediaVersion")
+    }
+
     fun setRelayTracks(
         audioIndex: Int?,
         subtitleIndex: Int?,
         subtitleUrl: String?,
         upstreamUrlOverride: String? = null,
+        audioCodec: String? = null,
+        audioStreamPos: Int? = null,
+        startSec: Double? = null,
     ) {
         var changed = false
+        if (audioCodec != null && audioCodec != this.audioCodec) {
+            this.audioCodec = audioCodec
+            changed = true
+        }
+        if (audioStreamPos != null && audioStreamPos != this.audioStreamPos) {
+            this.audioStreamPos = audioStreamPos
+            changed = true
+        }
+        if (startSec != null && startSec.isFinite() && startSec >= 0.0) {
+            this.startSec = startSec
+        }
         if (!upstreamUrlOverride.isNullOrBlank() && upstreamUrlOverride != this.upstreamUrl) {
             this.upstreamUrl = upstreamUrlOverride
             mediaVersion++
@@ -126,10 +180,11 @@ class Go2TvHttpServer {
             changed = true
         }
         if (changed) {
+            cancelActiveFfmpeg()
             syncUpdatedAt = System.currentTimeMillis()
             val masked = (this.upstreamUrl ?: "").replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
-            recordLog("Tracks updated: mediaVer=$mediaVersion subVer=$subtitleVersion subEnabled=$subtitleEnabled upstream=$masked")
-            Log.i(TAG, "Relay upstream URL: $masked")
+            recordLog("Tracks updated: mediaVer=$mediaVersion subVer=$subtitleVersion audioCodec=${this.audioCodec} audioPos=${this.audioStreamPos} subEnabled=$subtitleEnabled upstream=$masked")
+            Log.i(TAG, "Relay upstream URL: $masked (audioCodec=${this.audioCodec}, audioPos=${this.audioStreamPos})")
         }
     }
 
@@ -186,12 +241,18 @@ class Go2TvHttpServer {
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val lowerName = iface.name.lowercase(Locale.US)
+                        val isVpn = lowerName.startsWith("tun") ||
+                            lowerName.startsWith("ppp") ||
+                            lowerName.startsWith("wg") ||
+                            lowerName.startsWith("utun") ||
+                            lowerName.contains("tailscale") ||
+                            isTailscaleIp(addr.hostAddress ?: "")
                         list.add(
                             mapOf(
                                 "name" to iface.name,
                                 "ip" to (addr.hostAddress ?: ""),
-                                "isVpn" to (iface.name.lowercase(Locale.US).contains("tun") ||
-                                    isTailscaleIp(addr.hostAddress ?: "")).toString(),
+                                "isVpn" to isVpn.toString(),
                             )
                         )
                     }
@@ -216,9 +277,16 @@ class Go2TvHttpServer {
         subtitleText: String? = null,
         artUpstreamUrl: String? = null,
         allowTailscalePeers: Boolean = false,
+        audioCodec: String? = null,
+        audioStreamPos: Int? = null,
+        startSec: Double = 0.0,
     ): Map<String, Any?> {
+        cancelActiveFfmpeg()
         val isBurnedSub = upstreamUrl.contains("SubtitleMethod=Encode", ignoreCase = true)
         this.upstreamUrl = upstreamUrl
+        this.audioCodec = audioCodec
+        this.audioStreamPos = audioStreamPos
+        this.startSec = if (startSec.isFinite() && startSec >= 0.0) startSec else 0.0
         this.subtitleUpstreamUrl = if (isBurnedSub) null else subtitleUpstreamUrl?.takeIf { it.isNotBlank() }
         this.subtitleText = if (isBurnedSub) null else subtitleText
         this.subtitleEnabled = !isBurnedSub && (this.subtitleUpstreamUrl != null || this.subtitleText != null)
@@ -229,8 +297,8 @@ class Go2TvHttpServer {
         }
         this.contentType = probeContentType(upstreamUrl)
         val masked = upstreamUrl.replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
-        Log.i(TAG, "startOrUpdate upstream=$masked")
-        recordLog("startOrUpdate upstream=$masked")
+        Log.i(TAG, "startOrUpdate upstream=$masked audioCodec=$audioCodec audioPos=$audioStreamPos startSec=${this.startSec}")
+        recordLog("startOrUpdate upstream=$masked audioCodec=$audioCodec audioPos=$audioStreamPos")
 
         if (!isRunning || boundIp != lanIp) {
             stopServerSocketOnly()
@@ -287,22 +355,23 @@ class Go2TvHttpServer {
     }
 
     private fun bindFirstFreePort(lanIp: String): Boolean {
-        val bindAddr = runCatching { InetAddress.getByName(lanIp) }.getOrNull()
+        val anyAddr = runCatching { InetAddress.getByName("0.0.0.0") }.getOrNull()
         val candidatePorts = listOf(80) + (PORT_RANGE_START..PORT_RANGE_END).toList()
         for (port in candidatePorts) {
             try {
                 val ss = ServerSocket()
                 ss.reuseAddress = true
-                if (bindAddr != null) {
-                    ss.bind(InetSocketAddress(bindAddr, port), 50)
+                if (anyAddr != null) {
+                    ss.bind(InetSocketAddress(anyAddr, port), 50)
                 } else {
                     ss.bind(InetSocketAddress(port), 50)
                 }
                 serverSocket = ss
-                boundIp = bindAddr?.hostAddress ?: lanIp
+                boundIp = lanIp
                 boundPort = port
                 running.set(true)
-                recordLog("Listening on $boundIp:$boundPort")
+                Log.i(TAG, "Relay HTTP bound to 0.0.0.0:$port -> advertising $boundIp:$port")
+                recordLog("Listening on 0.0.0.0:$port (advertising $boundIp:$port)")
                 clientPool.execute { acceptLoop(ss) }
                 return true
             } catch (_: Exception) {
@@ -377,7 +446,7 @@ class Go2TvHttpServer {
                     val isBurnedSub = upstreamUrl?.contains("SubtitleMethod=Encode", ignoreCase = true) == true
                     val hasSub = !isBurnedSub && (subtitleEnabled || subtitleUpstreamUrl != null || subtitleText != null)
                     val mediaPath = "/stream?v=$mediaVersion"
-                    val subPath = if (hasSub) "/subtitle.vtt?v=$subtitleVersion" else ""
+                    val subPath = if (hasSub) "/subtitles.vtt?v=$subtitleVersion" else ""
                     buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)
                 } else {
                     buildNoActiveCastHtml()
@@ -424,8 +493,11 @@ class Go2TvHttpServer {
                 return
             }
 
-            // 1a. Relative /stream and /subtitle.vtt routes for minimal web player
-            if ((method == "GET" || method == "HEAD") && segments.size == 1 && segments[0] == "subtitle.vtt") {
+            // 1a. Relative /stream and /subtitles.vtt (/subtitle.vtt) routes for minimal web player
+            if ((method == "GET" || method == "HEAD") &&
+                segments.size == 1 &&
+                (segments[0] == "subtitles.vtt" || segments[0] == "subtitle.vtt")
+            ) {
                 serveSubtitles(out, true, method == "HEAD", remoteIp)
                 return
             }
@@ -435,7 +507,7 @@ class Go2TvHttpServer {
                     writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
                     return
                 }
-                proxyUpstream(
+                serveMediaOrRemux(
                     out = out,
                     method = method,
                     upstream = upstream,
@@ -578,7 +650,7 @@ class Go2TvHttpServer {
                 return
             }
 
-            proxyUpstream(
+            serveMediaOrRemux(
                 out = out,
                 method = method,
                 upstream = upstream,
@@ -706,9 +778,177 @@ class Go2TvHttpServer {
             headOnly = headOnly,
             extraHeaders = mapOf(
                 "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "no-store",
                 "transferMode.dlna.org" to "Streaming",
             ),
         )
+    }
+
+    private fun serveMediaOrRemux(
+        out: OutputStream,
+        method: String,
+        upstream: String,
+        rangeHeader: String?,
+        isArt: Boolean,
+        remoteIp: String,
+        requestHostHeader: String?,
+    ) {
+        if (isArt || !shouldRemuxAudio()) {
+            if (!isArt) {
+                recordLog("Serving direct proxy for $remoteIp (audioCodec=${audioCodec ?: "unknown"})")
+            }
+            proxyUpstream(
+                out = out,
+                method = method,
+                upstream = upstream,
+                rangeHeader = rangeHeader,
+                isArt = isArt,
+                remoteIp = remoteIp,
+                requestHostHeader = requestHostHeader,
+            )
+            return
+        }
+
+        if (method == "HEAD") {
+            val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
+                .append("Access-Control-Allow-Origin: *\r\n")
+                .append("Content-Type: video/mp4\r\n")
+                .append("Accept-Ranges: none\r\n")
+                .append("contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+                .append("transferMode.dlna.org: Streaming\r\n")
+            if (subtitleUpstreamUrl != null || subtitleText != null) {
+                val host = requestHostHeader ?: "$boundIp:$boundPort"
+                sb.append("CaptionInfo.sec: http://$host/$secret/sub.srt\r\n")
+            }
+            sb.append("Connection: close\r\n\r\n")
+            out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+            recordLog("HEAD remux metadata for $remoteIp -> 200 (audioCodec=$audioCodec)")
+            return
+        }
+
+        val ctx = contextProvider?.invoke()
+        if (ctx == null) {
+            proxyUpstream(out, method, upstream, rangeHeader, isArt, remoteIp, requestHostHeader)
+            return
+        }
+
+        cancelActiveFfmpeg()
+        val pipePath = FFmpegKitConfig.registerNewFFmpegPipe(ctx)
+        val seekSec = startSec
+        val args = mutableListOf<String>()
+        if (seekSec > 0.5) {
+            args.add("-ss")
+            args.add(String.format(Locale.US, "%.2f", seekSec))
+        }
+        args.addAll(
+            listOf(
+                "-reconnect", "1",
+                "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5",
+                "-i", upstream,
+                "-map", "0:v:0",
+            ),
+        )
+        val aPos = audioStreamPos
+        if (aPos != null && aPos >= 0) {
+            args.addAll(listOf("-map", "0:a:$aPos?"))
+        } else {
+            args.addAll(listOf("-map", "0:a:0?"))
+        }
+        args.addAll(
+            listOf(
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-ac", "2",
+                "-b:a", "192k",
+                "-ar", "48000",
+                "-f", "mp4",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-y",
+                pipePath,
+            ),
+        )
+
+        val maskedCmd = args.joinToString(" ") { arg ->
+            arg.replace(Regex("(?i)(api_key=)[^&\\s]+"), "$1***")
+        }
+        Log.i(TAG, "Starting on-device AAC remux for $remoteIp (audioCodec=$audioCodec): ffmpeg $maskedCmd")
+        recordLog("On-device AAC remux (codec=${audioCodec ?: "unknown"}, ss=${String.format(Locale.US, "%.1f", seekSec)}): $maskedCmd")
+
+        val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
+            .append("Access-Control-Allow-Origin: *\r\n")
+            .append("Content-Type: video/mp4\r\n")
+            .append("Accept-Ranges: none\r\n")
+            .append("contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+            .append("transferMode.dlna.org: Streaming\r\n")
+        if (subtitleUpstreamUrl != null || subtitleText != null) {
+            val host = requestHostHeader ?: "$boundIp:$boundPort"
+            sb.append("CaptionInfo.sec: http://$host/$secret/sub.srt\r\n")
+        }
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
+        out.flush()
+
+        var session: FFmpegSession? = null
+        var pipeIn: FileInputStream? = null
+        try {
+            session = FFmpegKit.executeWithArgumentsAsync(
+                args.toTypedArray(),
+                { completed ->
+                    synchronized(ffmpegLock) {
+                        if (activeFfmpegSession?.sessionId == completed.sessionId) {
+                            activeFfmpegSession = null
+                        }
+                    }
+                    val rc = completed.returnCode
+                    if (ReturnCode.isSuccess(rc)) {
+                        Log.i(TAG, "FFmpeg remux #${completed.sessionId} completed cleanly")
+                    } else if (ReturnCode.isCancel(rc)) {
+                        Log.i(TAG, "FFmpeg remux #${completed.sessionId} cancelled")
+                    } else {
+                        Log.w(TAG, "FFmpeg remux #${completed.sessionId} exited with rc=$rc")
+                        recordLog("FFmpeg remux #${completed.sessionId} exited with rc=$rc")
+                    }
+                },
+                { log ->
+                    if (log.level.value <= Level.AV_LOG_WARNING.value) {
+                        val msg = log.message?.trim() ?: ""
+                        if (msg.isNotEmpty()) {
+                            Log.w(TAG, "ffmpeg: $msg")
+                            recordLog("ffmpeg: $msg")
+                        }
+                    }
+                },
+                null,
+            )
+            synchronized(ffmpegLock) {
+                activeFfmpegSession = session
+            }
+
+            pipeIn = FileInputStream(pipePath)
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = pipeIn.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+            out.flush()
+        } catch (_: IOException) {
+            // Client disconnected or seek/track switch cancelled the pipe.
+        } finally {
+            runCatching { pipeIn?.close() }
+            val s = session
+            if (s != null) {
+                synchronized(ffmpegLock) {
+                    if (activeFfmpegSession?.sessionId == s.sessionId) {
+                        activeFfmpegSession = null
+                    }
+                }
+                runCatching { FFmpegKit.cancel(s.sessionId) }
+            }
+            runCatching { FFmpegKitConfig.closeFFmpegPipe(pipePath) }
+        }
     }
 
     private fun proxyUpstream(
@@ -826,7 +1066,11 @@ class Go2TvHttpServer {
 
     @Synchronized
     fun stop() {
+        cancelActiveFfmpeg()
         upstreamUrl = null
+        audioCodec = null
+        audioStreamPos = null
+        startSec = 0.0
         secret = ""
         browserCode = ""
         stopServerSocketOnly()
@@ -923,12 +1167,16 @@ class Go2TvHttpServer {
     }
 
     private fun srtToVtt(srt: String): String {
+        val cleaned = srt.replace("\r\n", "\n").replace("\uFEFF", "").trimStart()
+        if (cleaned.startsWith("WEBVTT")) {
+            return cleaned
+        }
         val timeRegex = Regex("""(\d{1,2}:\d{2}:\d{2}),(\d{3})""")
-        val lines = srt.replace("\r\n", "\n").replace("\uFEFF", "").split('\n')
+        val lines = cleaned.split('\n')
         val body = lines.joinToString("\n") { line ->
             if (line.contains("-->")) line.replace(timeRegex, "$1.$2") else line
         }
-        return "WEBVTT\n\n${body.trimStart()}"
+        return "WEBVTT\n\n$body"
     }
 
     private fun extensionForType(type: String): String {
@@ -972,7 +1220,7 @@ class Go2TvHttpServer {
         val safeCode = escapeHtml(code)
         val safeMedia = escapeHtml(mediaPath)
         val track = if (subPath.isNotEmpty()) {
-            """<track id="sub" kind="subtitles" label="Subtitles" src="${escapeHtml(subPath)}" default>"""
+            """<track id="sub-track" kind="subtitles" srclang="en" label="Subtitles" src="${escapeHtml(subPath)}" default>"""
         } else ""
         val safeHost = escapeHtml(mdnsHostLabel.ifBlank { "cracker" })
         return """<!DOCTYPE html>
@@ -995,6 +1243,7 @@ button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;pad
 button:hover{background:#2d2d2d}
 #stage{position:relative;flex:1;min-height:0;display:flex;background:#000}
 video{width:100%;height:100%;background:#000;outline:none;min-height:0}
+video::cue{background:rgba(0,0,0,0.72);color:#ffffff;font-size:1.05em;line-height:1.4}
 #unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}
 #unlock-overlay.show{display:flex}
 #unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,0.6)}
@@ -1020,7 +1269,10 @@ video{width:100%;height:100%;background:#000;outline:none;min-height:0}
 (function(){
   const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),code='$safeCode';
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=1,lastSubVer=1,syncUnlockTimer=null;
+  let ws=null,rt=null,buf=false,isApplyingRemoteSync=false,lastSyncAt=0,lastMediaVer=$mediaVersion,lastSubVer=$subtitleVersion,syncUnlockTimer=null;
+  v.addEventListener('loadedmetadata',function(){
+    if(v.textTracks&&v.textTracks.length>0){v.textTracks[0].mode='showing';}
+  });
   function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}
   function hideUnlock(){uWrap.classList.remove('show');}
   function safePlay(){
@@ -1050,10 +1302,10 @@ video{width:100%;height:100%;background:#000;outline:none;min-height:0}
     fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:Number.isFinite(v.currentTime)?v.currentTime:0})}).catch(function(){});
   }
   function applySubtitleTrack(enabled,subVer){
-    const old=document.getElementById('sub');if(old)old.remove();
+    const old=document.getElementById('sub-track')||document.getElementById('sub');if(old)old.remove();
     if(v.textTracks){for(let i=0;i<v.textTracks.length;i++){v.textTracks[i].mode='disabled';}}
     if(enabled){
-      const k=document.createElement('track');k.id='sub';k.kind='subtitles';k.label='Subtitles';k.src='/subtitle.vtt?v='+subVer;k.default=true;
+      const k=document.createElement('track');k.id='sub-track';k.kind='subtitles';k.srclang='en';k.label='Subtitles';k.src='/subtitles.vtt?v='+subVer;k.default=true;
       v.appendChild(k);
       if(v.textTracks&&v.textTracks.length>0){v.textTracks[v.textTracks.length-1].mode='showing';}
     }
