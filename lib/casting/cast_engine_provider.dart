@@ -1233,6 +1233,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   void setQueueItem(CastQueueItem item) {
     if (state.queue.isEmpty) {
       state = state.copyWith(queue: [item], currentQueueIndex: 0);
+    } else if (state.currentItem?.id != item.id ||
+        (item.subtitles.isNotEmpty && (state.currentItem?.subtitles.isEmpty ?? true))) {
+      final nextQueue = [...state.queue];
+      nextQueue[state.currentQueueIndex] = item;
+      state = state.copyWith(queue: nextQueue);
     }
   }
 
@@ -1254,8 +1259,33 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   ) {
     if (track == null) return fallbackUrl;
     if (track.index < 0 || _isBitmapSubtitle(track)) return null;
-    if (track.url != null && track.url!.isNotEmpty) return track.url;
     final uri = Uri.tryParse(mediaUpstreamUrl);
+    String? token;
+    uri?.queryParameters.forEach((k, v) {
+      if ((k.toLowerCase() == 'api_key' || k.toLowerCase() == 'apikey') &&
+          v.isNotEmpty) {
+        token ??= v;
+      }
+    });
+
+    if (track.url != null && track.url!.isNotEmpty) {
+      var subUri = Uri.tryParse(track.url!);
+      if (subUri != null) {
+        if (!subUri.hasScheme && uri != null && uri.hasScheme) {
+          subUri = uri.resolveUri(subUri);
+        }
+        final hasKey = subUri.queryParameters.keys
+            .any((k) => k.toLowerCase() == 'api_key' || k.toLowerCase() == 'apikey');
+        if (!hasKey && token != null) {
+          final qp = Map<String, String>.from(subUri.queryParameters);
+          qp['ApiKey'] = token!;
+          subUri = subUri.replace(queryParameters: qp);
+        }
+        return subUri.toString();
+      }
+      return track.url;
+    }
+
     if (uri == null) return fallbackUrl;
     final segs = List<String>.from(uri.pathSegments);
     final vIdx = segs.indexWhere((s) => s.toLowerCase() == 'videos');
@@ -1275,13 +1305,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       '0',
       'Stream.vtt',
     ];
-    String? token;
-    uri.queryParameters.forEach((k, v) {
-      if ((k.toLowerCase() == 'api_key' || k.toLowerCase() == 'apikey') &&
-          v.isNotEmpty) {
-        token ??= v;
-      }
-    });
     return uri
         .replace(
           pathSegments: subSegs,
@@ -1566,6 +1589,8 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       qp['Static'] = 'false';
       qp['AudioCodec'] = 'aac';
       qp['MaxAudioChannels'] = '2';
+      qp['TranscodingMaxAudioChannels'] = '2';
+      qp['AllowAudioStreamCopy'] = 'false';
       qp['AudioBitRate'] = '192000';
       qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
