@@ -160,7 +160,9 @@ class AppUpdaterService {
     Duration timeout = const Duration(seconds: 6),
   }) async {
     final info = await PackageInfo.fromPlatform();
-    final currentVersion = info.version;
+    final currentVersion = info.version.trim();
+    final currentBuild = info.buildNumber.trim();
+    final installedFull = currentBuild.isNotEmpty ? '$currentVersion+$currentBuild' : currentVersion;
 
     final response = await http.get(
       Uri.parse(latestReleaseApi),
@@ -171,13 +173,22 @@ class AppUpdaterService {
     ).timeout(timeout);
 
     if (response.statusCode != 200) {
+      debugPrint('[AppUpdater] GitHub API error: HTTP ${response.statusCode}');
       throw HttpException('GitHub API returned HTTP ${response.statusCode}');
     }
 
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     final rawTag = (json['tag_name'] as String? ?? '').trim();
     final remoteVersion = rawTag.replaceFirst(RegExp(r'^v', caseSensitive: false), '').split('+').first.trim();
-    if (remoteVersion.isEmpty) return null;
+    if (remoteVersion.isEmpty) {
+      throw const FormatException('Latest GitHub release is missing tag_name');
+    }
+
+    final cmp = compareVersions(rawTag, installedFull);
+    final isNewer = cmp > 0;
+    debugPrint(
+      '[AppUpdater] installed=$installedFull remoteTag=$rawTag cmp=$cmp isNewer=$isNewer',
+    );
 
     final assets = (json['assets'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
     final matchedAsset = selectPlatformAsset(assets);
@@ -194,7 +205,7 @@ class AppUpdaterService {
       apkUrl: matchedAsset?['browser_download_url'] as String?,
       apkName: matchedAsset?['name'] as String?,
       apkSizeBytes: (matchedAsset?['size'] as num?)?.toInt(),
-      isNewer: isRemoteNewer(remoteVersion, currentVersion),
+      isNewer: isNewer,
     );
   }
 
@@ -300,17 +311,42 @@ class AppUpdaterService {
     return null;
   }
 
-  static bool isRemoteNewer(String remote, String current) {
-    final rParts = remote.split('.').map((s) => int.tryParse(s.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
-    final cParts = current.split('.').map((s) => int.tryParse(s.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
-    final len = rParts.length > cParts.length ? rParts.length : cParts.length;
-    for (var i = 0; i < len; i++) {
-      final r = i < rParts.length ? rParts[i] : 0;
-      final c = i < cParts.length ? cParts[i] : 0;
-      if (r != c) return r > c;
+  /// Parses `vX.Y.Z+build` (or `X.Y.Z`) and compares major -> minor -> patch -> buildNumber.
+  static int compareVersions(String remoteRaw, String currentRaw) {
+    ({List<int> core, int? build}) parse(String raw) {
+      var s = raw.trim();
+      final match = RegExp(r'(\d+(?:\.\d+)+(?:\+\d+)?)').firstMatch(s);
+      if (match != null) {
+        s = match.group(1)!;
+      } else {
+        s = s.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+      }
+      final plusIdx = s.indexOf('+');
+      final coreStr = plusIdx >= 0 ? s.substring(0, plusIdx) : s;
+      final buildStr = plusIdx >= 0 ? s.substring(plusIdx + 1) : null;
+      final core = coreStr
+          .split('.')
+          .map((p) => int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
+          .toList();
+      final build = buildStr != null ? int.tryParse(buildStr.replaceAll(RegExp(r'[^0-9]'), '')) : null;
+      return (core: core, build: build);
     }
-    return false;
+
+    final r = parse(remoteRaw);
+    final c = parse(currentRaw);
+    final len = r.core.length > c.core.length ? r.core.length : c.core.length;
+    for (var i = 0; i < len; i++) {
+      final rv = i < r.core.length ? r.core[i] : 0;
+      final cv = i < c.core.length ? c.core[i] : 0;
+      if (rv != cv) return rv.compareTo(cv);
+    }
+    if (r.build != null && c.build != null && r.build != c.build) {
+      return r.build!.compareTo(c.build!);
+    }
+    return 0;
   }
+
+  static bool isRemoteNewer(String remote, String current) => compareVersions(remote, current) > 0;
 
   /// Downloads [apkUrl] to `<cacheDir>/updates/cracker-latest.apk` while
   /// emitting live [AppDownloadProgress] updates.

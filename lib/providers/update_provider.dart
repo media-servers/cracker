@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:fladder/providers/settings/client_settings_provider.dart';
+import 'package:fladder/services/app_updater.dart';
 import 'package:fladder/util/update_checker.dart';
 
 part 'update_provider.freezed.dart';
@@ -18,12 +19,14 @@ final hasNewUpdateProvider = Provider<bool>((ref) {
   final lastViewedVersion = ref.watch(clientSettingsProvider.select((value) => value.lastViewedUpdate));
 
   final latestVersion = latestRelease?.version;
-
-  if (latestVersion == null || lastViewedVersion == null) {
+  if (latestVersion == null) {
     return false;
   }
+  if (lastViewedVersion == null || lastViewedVersion.isEmpty) {
+    return true;
+  }
 
-  return latestVersion != lastViewedVersion;
+  return AppUpdaterService.isRemoteNewer(latestVersion, lastViewedVersion);
 });
 
 @Riverpod(keepAlive: true)

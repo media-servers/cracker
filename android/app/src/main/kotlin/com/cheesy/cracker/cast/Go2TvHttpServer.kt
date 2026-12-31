@@ -127,7 +127,9 @@ class Go2TvHttpServer {
         }
         if (changed) {
             syncUpdatedAt = System.currentTimeMillis()
-            recordLog("Tracks updated: mediaVer=$mediaVersion subVer=$subtitleVersion subEnabled=$subtitleEnabled")
+            val masked = (this.upstreamUrl ?: "").replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
+            recordLog("Tracks updated: mediaVer=$mediaVersion subVer=$subtitleVersion subEnabled=$subtitleEnabled upstream=$masked")
+            Log.i(TAG, "Relay upstream URL: $masked")
         }
     }
 

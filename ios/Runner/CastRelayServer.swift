@@ -139,6 +139,9 @@ final class CastRelayServer {
             }
             if changed {
                 self.syncUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+                let raw = self.upstreamUrl ?? ""
+                let masked = raw.replacingOccurrences(of: #"(?i)(api_key=)[^&]+"#, with: "$1***", options: .regularExpression)
+                NSLog("[CastRelayServer] Relay upstream URL: %@", masked)
             }
         }
     }

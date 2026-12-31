@@ -239,6 +239,7 @@ class _OutlinedTextFieldState extends ConsumerState<OutlinedTextField> {
                   }
                 },
                 child: ExcludeFocusTraversal(
+                  excluding: useCustomKeyboard,
                   child: textField,
                 ),
               ),

@@ -160,7 +160,10 @@ class _UpdateScreenState extends State<UpdateScreen> with WidgetsBindingObserver
       final release = await _updater.checkForLatestUpdate(timeout: const Duration(seconds: 10));
       if (!mounted) return;
       if (release == null) {
-        setState(() => _phase = _UpdatePhase.upToDate);
+        setState(() {
+          _errorMessage = 'No release metadata returned from GitHub.';
+          _phase = _UpdatePhase.error;
+        });
         return;
       }
       setState(() {

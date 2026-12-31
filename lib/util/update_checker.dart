@@ -55,75 +55,67 @@ class UpdateChecker {
 
   Future<List<ReleaseInfo>> fetchRecentReleases({int count = 10}) async {
     final info = await PackageInfo.fromPlatform();
-    final currentVersion = info.version;
+    final currentVersion = info.version.trim();
+    final currentBuild = info.buildNumber.trim();
+    final installedFull = currentBuild.isNotEmpty ? '$currentVersion+$currentBuild' : currentVersion;
 
-    final url = Uri.parse('https://api.github.com/repos/$owner/$repo/releases?per_page=$count');
+    final latestUrl = Uri.parse('https://api.github.com/repos/$owner/$repo/releases/latest');
     final response = await http.get(
-      url,
+      latestUrl,
       headers: const {
         'Accept': 'application/vnd.github+json',
-        'User-Agent': 'Cracker',
+        'User-Agent': 'Cracker-Updater',
       },
     ).timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
-      debugPrint('Failed to fetch releases from $owner/$repo: ${response.statusCode}');
-      return [];
+      debugPrint('[UpdateChecker] Failed to fetch $latestUrl: HTTP ${response.statusCode}');
+      throw HttpException('GitHub API returned HTTP ${response.statusCode}');
     }
 
-    final List<dynamic> releases = jsonDecode(response.body);
-    final semverRegex = RegExp(r'^\d+(\.\d+)+$');
-    return releases
-        .where((json) => json is Map<String, dynamic> && json['draft'] != true)
-        .map((raw) {
-          final json = raw as Map<String, dynamic>;
-          final tag = (json['tag_name'] as String?)?.replaceFirst(RegExp(r'^v'), '').trim();
-          if (tag == null || !semverRegex.hasMatch(tag)) return null;
-          final rawBody = (json['body'] as String? ?? '').trim();
-          final changelog = AppUpdaterService.parseChangelogOnly(rawBody);
-          final htmlUrl = (json['html_url'] as String? ?? '').isNotEmpty
-              ? json['html_url'] as String
-              : 'https://github.com/$owner/$repo/releases/tag/v$tag';
-          final assets = (json['assets'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-          final matchedAsset = AppUpdaterService.selectPlatformAsset(assets);
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final rawTag = (json['tag_name'] as String? ?? '').trim();
+    final tag = rawTag.replaceFirst(RegExp(r'^v', caseSensitive: false), '').split('+').first.trim();
+    if (tag.isEmpty) {
+      throw const FormatException('Latest GitHub release is missing tag_name');
+    }
 
-          final Map<String, String> downloads = {};
-          final matchedUrl = matchedAsset?['browser_download_url'] as String?;
-          if (matchedUrl != null && matchedUrl.isNotEmpty) {
-            downloads[Platform.operatingSystem] = matchedUrl;
-          }
+    final cmp = AppUpdaterService.compareVersions(rawTag, installedFull);
+    final isNewer = cmp > 0;
+    debugPrint('[UpdateChecker] installed=$installedFull remoteTag=$rawTag cmp=$cmp isNewer=$isNewer');
 
-          final isNewer = _compareVersions(tag, currentVersion) > 0;
+    final rawBody = (json['body'] as String? ?? '').trim();
+    final changelog = AppUpdaterService.parseChangelogOnly(rawBody);
+    final htmlUrl = (json['html_url'] as String? ?? '').isNotEmpty
+        ? json['html_url'] as String
+        : 'https://github.com/$owner/$repo/releases/latest';
+    final assets = (json['assets'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final matchedAsset = AppUpdaterService.selectPlatformAsset(assets);
 
-          return ReleaseInfo(
-            version: tag,
-            changelog: changelog.isNotEmpty ? changelog : 'Cracker release v$tag',
-            url: htmlUrl,
-            isNewerThanCurrent: isNewer,
-            downloads: downloads,
-            matchedAssetName: matchedAsset?['name'] as String?,
-            matchedAssetSizeBytes: (matchedAsset?['size'] as num?)?.toInt(),
-          );
-        })
-        .nonNulls
-        .toList();
+    final Map<String, String> downloads = {};
+    final matchedUrl = matchedAsset?['browser_download_url'] as String?;
+    if (matchedUrl != null && matchedUrl.isNotEmpty) {
+      downloads[Platform.operatingSystem] = matchedUrl;
+    }
+
+    return [
+      ReleaseInfo(
+        version: tag,
+        changelog: changelog.isNotEmpty ? changelog : 'Cracker release $rawTag',
+        url: htmlUrl,
+        isNewerThanCurrent: isNewer,
+        downloads: downloads,
+        matchedAssetName: matchedAsset?['name'] as String?,
+        matchedAssetSizeBytes: (matchedAsset?['size'] as num?)?.toInt(),
+      ),
+    ];
   }
 
   Future<bool> isUpToDate() async {
     final releases = await fetchRecentReleases(count: 1);
-    if (releases.isEmpty) return true;
-    return !releases.first.isNewerThanCurrent;
-  }
-
-  static int _compareVersions(String a, String b) {
-    final aParts = a.split('.').map(int.tryParse).toList();
-    final bParts = b.split('.').map(int.tryParse).toList();
-
-    for (var i = 0; i < aParts.length || i < bParts.length; i++) {
-      final aVal = i < aParts.length ? (aParts[i] ?? 0) : 0;
-      final bVal = i < bParts.length ? (bParts[i] ?? 0) : 0;
-      if (aVal != bVal) return aVal.compareTo(bVal);
+    if (releases.isEmpty) {
+      throw const FormatException('No release information returned by GitHub');
     }
-    return 0;
+    return !releases.first.isNewerThanCurrent;
   }
 }

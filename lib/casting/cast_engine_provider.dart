@@ -1337,13 +1337,22 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
     const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
     if (detectedCodec.isNotEmpty && !browserSafeCodecs.contains(detectedCodec)) {
-      qp.remove('static');
+      qp.removeWhere((k, _) => k.toLowerCase() == 'static');
       qp['AudioCodec'] = 'aac';
       qp['MaxAudioChannels'] = '2';
+      qp['AudioBitRate'] = '192000';
+      qp['TranscodingContainer'] = 'mp4';
+      qp['VideoCodec'] = 'copy';
       qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
 
-    return uri.replace(queryParameters: qp).toString();
+    final finalUrl = uri.replace(queryParameters: qp).toString();
+    final maskedUrl = finalUrl.replaceAll(
+      RegExp(r'(api_key=)[^&]+', caseSensitive: false),
+      r'$1***',
+    );
+    debugPrint('[Go2Tv.Relay] Upstream URL (codec=$detectedCodec): $maskedUrl');
+    return finalUrl;
   }
 
   Future<void> _sendBrowserCmd(String cmd, {double? value}) async {

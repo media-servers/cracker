@@ -45,6 +45,7 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
   TextEditingController serverTextController = TextEditingController(text: '');
   TextEditingController usernameController = TextEditingController();
   TextEditingController passwordController = TextEditingController();
+  final FocusNode usernameFocusNode = FocusNode();
   final FocusNode focusNode = FocusNode();
 
   bool loggingIn = false;
@@ -89,6 +90,7 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
     serverTextController.dispose();
     usernameController.dispose();
     passwordController.dispose();
+    usernameFocusNode.dispose();
     focusNode.dispose();
     super.dispose();
   }
@@ -199,14 +201,13 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
                 AnimatedFadeSize(
                   duration: const Duration(milliseconds: 250),
                   child: loading
-                      ? CircularProgressIndicator(key: UniqueKey(), strokeCap: StrokeCap.round)
+                      ? const CircularProgressIndicator(strokeCap: StrokeCap.round)
                       : LoginUserGrid(
                           users: users,
                           onPressed: (value) {
                             usernameController.text = value.name;
                             passwordController.text = "";
                             focusNode.requestFocus();
-                            setState(() {});
                           },
                         ),
                 ),
@@ -225,10 +226,10 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
                           Flexible(
                             child: OutlinedTextField(
                               controller: usernameController,
+                              focusNode: usernameFocusNode,
                               autoFillHints: const [AutofillHints.username],
                               textInputAction: TextInputAction.next,
                               autocorrect: false,
-                              onChanged: (value) => setState(() {}),
                               label: context.localized.userName,
                             ),
                           ),
@@ -241,7 +242,6 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
                               autocorrect: false,
                               textInputAction: TextInputAction.send,
                               onSubmitted: (value) => enterCredentialsTryLogin?.call(),
-                              onChanged: (value) => setState(() {}),
                               label: context.localized.password,
                             ),
                           ),
@@ -257,23 +257,26 @@ class _LoginScreenCredentialsState extends ConsumerState<LoginScreenCredentials>
                     spacing: 8,
                     children: [
                       Expanded(
-                        child: FilledButton(
-                          onPressed: enterCredentialsTryLogin,
-                          child: loggingIn
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                      color: Theme.of(context).colorScheme.inversePrimary, strokeCap: StrokeCap.round),
-                                )
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(context.localized.login),
-                                    const SizedBox(width: 8),
-                                    const Icon(IconsaxPlusBold.send_1),
-                                  ],
-                                ),
+                        child: ListenableBuilder(
+                          listenable: Listenable.merge([usernameController, passwordController]),
+                          builder: (context, _) => FilledButton(
+                            onPressed: enterCredentialsTryLogin,
+                            child: loggingIn
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        color: Theme.of(context).colorScheme.inversePrimary, strokeCap: StrokeCap.round),
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(context.localized.login),
+                                      const SizedBox(width: 8),
+                                      const Icon(IconsaxPlusBold.send_1),
+                                    ],
+                                  ),
+                          ),
                         ),
                       ),
                       if (FladderConfig.seerrBaseUrl?.isNotEmpty != true)
