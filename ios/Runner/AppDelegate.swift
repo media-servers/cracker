@@ -50,10 +50,14 @@ import workmanager_apple
         let upstreamUrl = (args?["upstreamUrl"] as? String) ?? ""
         let title = args?["title"] as? String
         let subUrl = args?["subtitleUpstreamUrl"] as? String
+        let mdnsHostname = args?["mdnsHostname"] as? String
+        let customLogoPath = args?["customLogoPath"] as? String
         CastRelayServer.shared.startOrUpdate(
           upstreamUrl: upstreamUrl,
           title: title,
-          subtitleUpstreamUrl: subUrl
+          subtitleUpstreamUrl: subUrl,
+          preferredHostname: mdnsHostname,
+          customLogoPath: customLogoPath
         ) { res in
           DispatchQueue.main.async {
             switch res {
@@ -62,6 +66,28 @@ import workmanager_apple
             case .failure(let err):
               result(FlutterError(code: "SERVER_ERROR", message: err.localizedDescription, details: nil))
             }
+          }
+        }
+
+      case "setLauncherIconPreset":
+        let preset = (args?["preset"] as? String) ?? "classic"
+        let iconName: String? = switch preset {
+        case "amoled": "CrackerAmoled"
+        case "sunset": "CrackerSunset"
+        case "monochrome": "CrackerMono"
+        default: nil
+        }
+        DispatchQueue.main.async {
+          if UIApplication.shared.supportsAlternateIcons {
+            UIApplication.shared.setAlternateIconName(iconName) { err in
+              if let err = err {
+                result(FlutterError(code: "ICON_PRESET_ERROR", message: err.localizedDescription, details: nil))
+              } else {
+                result(true)
+              }
+            }
+          } else {
+            result(false)
           }
         }
 

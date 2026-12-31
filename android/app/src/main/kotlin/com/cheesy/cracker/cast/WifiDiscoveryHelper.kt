@@ -457,14 +457,39 @@ class WifiDiscoveryHelper(context: Context) {
     @Volatile private var registeredPort: Int = 0
     @Volatile private var registeredIp: String? = null
 
-    fun registerHttpService(port: Int, probeMs: Long = 600): String? {
+    @Volatile private var registeredBaseName: String? = null
+
+    private fun sanitizeDnsLabel(raw: String?): String {
+        val cleaned = (raw ?: "cracker")
+            .trim()
+            .lowercase()
+            .removeSuffix(".local")
+            .replace(Regex("[^a-z0-9-]"), "-")
+            .replace(Regex("-{2,}"), "-")
+            .trim('-')
+            .take(63)
+            .trimEnd('-')
+        return if (cleaned.isEmpty()) "cracker" else cleaned
+    }
+
+    fun registerHttpService(
+        port: Int,
+        preferredHostname: String = "cracker",
+        probeMs: Long = 600,
+    ): String? {
         if (port <= 0) return null
+        val baseName = sanitizeDnsLabel(preferredHostname)
         val wifiIp = getPhysicalWifiLanIp()
         if (wifiIp.isNullOrBlank()) {
             Log.w(TAG, "mDNS responder skipped: no physical Wi-Fi LAN IP")
             return null
         }
-        if (mdnsRunning && registeredPort == port && registeredIp == wifiIp && !registeredServiceName.isNullOrBlank()) {
+        if (mdnsRunning &&
+            registeredPort == port &&
+            registeredIp == wifiIp &&
+            registeredBaseName == baseName &&
+            !registeredServiceName.isNullOrBlank()
+        ) {
             return registeredServiceName
         }
         unregisterHttpService()
@@ -519,10 +544,10 @@ class WifiDiscoveryHelper(context: Context) {
             return null
         }
 
-        // Probe cracker.local, cracker-2.local, cracker-3.local, ... for ~600ms each
-        var chosenName = "cracker"
+        // Probe <baseName>.local, <baseName>-2.local, <baseName>-3.local, ... for ~600ms each
+        var chosenName = baseName
         for (idx in 1..20) {
-            val candidate = if (idx == 1) "cracker" else "cracker-$idx"
+            val candidate = if (idx == 1) baseName else "$baseName-$idx"
             val fqdn = "$candidate.local"
             if (!isMdnsNameClaimed(socket, mdnsGroup, fqdn, wifiIp, probeMs)) {
                 chosenName = candidate
@@ -533,6 +558,7 @@ class WifiDiscoveryHelper(context: Context) {
 
         mdnsSocket = socket
         mdnsLock = lock
+        registeredBaseName = baseName
         registeredServiceName = chosenName
         registeredPort = port
         registeredIp = wifiIp

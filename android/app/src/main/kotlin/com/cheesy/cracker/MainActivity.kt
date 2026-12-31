@@ -139,6 +139,8 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val subtitleText = call.argument<String>("subtitleText")
                     val artUpstreamUrl = call.argument<String>("artUpstreamUrl")
                     val allowTailscalePeers = call.argument<Boolean>("allowTailscalePeers") ?: false
+                    val mdnsHostname = call.argument<String>("mdnsHostname") ?: "cracker"
+                    val customLogoPath = call.argument<String>("customLogoPath")
                     go2TvExecutor.execute {
                         try {
                             val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
@@ -147,6 +149,7 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     result.error("NO_LAN_IP", "No physical Wi-Fi LAN IPv4 found", null)
                                 }
                             } else {
+                                go2TvHttpServer.customLogoPath = customLogoPath
                                 val info = go2TvHttpServer.startOrUpdate(
                                     upstreamUrl = upstreamUrl,
                                     lanIp = lanIp,
@@ -158,10 +161,11 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                 ).toMutableMap()
                                 val boundPort = (info["boundPort"] as? Int) ?: 0
                                 val mdnsName = if (boundPort > 0) {
-                                    wifiDiscoveryHelper.registerHttpService(boundPort)
+                                    wifiDiscoveryHelper.registerHttpService(boundPort, mdnsHostname)
                                 } else {
                                     null
                                 }
+                                go2TvHttpServer.mdnsHostLabel = mdnsName ?: mdnsHostname
                                 info["mdnsName"] = mdnsName
                                 val portSuffix = if (boundPort == 80) "" else ":$boundPort"
                                 info["mdnsUrl"] = if (!mdnsName.isNullOrBlank() && boundPort > 0) {
@@ -176,6 +180,36 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                 result.error("SERVER_ERROR", e.message ?: "Failed to start Go2TvHttpServer", null)
                             }
                         }
+                    }
+                }
+
+                "setLauncherIconPreset" -> {
+                    val preset = call.argument<String>("preset") ?: "classic"
+                    val aliasMap = mapOf(
+                        "classic" to "com.cheesy.cracker.LauncherClassic",
+                        "amoled" to "com.cheesy.cracker.LauncherAmoled",
+                        "sunset" to "com.cheesy.cracker.LauncherSunset",
+                        "monochrome" to "com.cheesy.cracker.LauncherMonochrome",
+                    )
+                    val targetAlias = aliasMap[preset] ?: aliasMap["classic"]!!
+                    try {
+                        val pm = applicationContext.packageManager
+                        for ((_, className) in aliasMap) {
+                            val component = android.content.ComponentName(applicationContext, className)
+                            val newState = if (className == targetAlias) {
+                                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                            } else {
+                                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                            }
+                            pm.setComponentEnabledSetting(
+                                component,
+                                newState,
+                                android.content.pm.PackageManager.DONT_KILL_APP,
+                            )
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("ICON_PRESET_ERROR", e.message ?: "Failed to switch launcher icon", null)
                     }
                 }
 

@@ -72,6 +72,8 @@ class Go2TvHttpServer {
     @Volatile var browserCode: String = ""
         private set
     @Volatile var allowTailscalePeers: Boolean = false
+    @Volatile var mdnsHostLabel: String = "cracker"
+    @Volatile var customLogoPath: String? = null
     @Volatile private var tokenCounter: Int = 0
     @Volatile var syncPlaying: Boolean = false
     @Volatile var syncPositionSec: Double = 0.0
@@ -390,6 +392,27 @@ class Go2TvHttpServer {
                 val body = "pong".toByteArray(StandardCharsets.UTF_8)
                 recordLog("$method /ping from $remoteIp -> 200")
                 writeSimpleResponse(out, 200, "text/plain; charset=utf-8", body, headOnly = method == "HEAD")
+                return
+            }
+
+            // 1.5 Favicon from uploaded custom logo (fallback 404)
+            if ((method == "GET" || method == "HEAD") &&
+                segments.size == 1 &&
+                (segments[0] == "favicon.png" || segments[0] == "favicon.ico")
+            ) {
+                val logoFile = customLogoPath?.let { java.io.File(it) }?.takeIf { it.isFile }
+                if (logoFile != null) {
+                    val bytes = logoFile.readBytes()
+                    val ext = logoFile.extension.lowercase()
+                    val mime = when (ext) {
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "webp" -> "image/webp"
+                        else -> "image/png"
+                    }
+                    writeSimpleResponse(out, 200, mime, bytes, headOnly = method == "HEAD")
+                } else {
+                    writeSimpleResponse(out, 404, "text/plain", ByteArray(0), headOnly = method == "HEAD")
+                }
                 return
             }
 
@@ -943,12 +966,14 @@ class Go2TvHttpServer {
         val track = if (subPath.isNotEmpty()) {
             """<track id="sub" kind="subtitles" label="Subtitles" src="${escapeHtml(subPath)}" default>"""
         } else ""
+        val safeHost = escapeHtml(mdnsHostLabel.ifBlank { "cracker" })
         return """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>$safeTitle — Cracker Receiver</title>
+<link rel="icon" href="/favicon.png">
+<title>$safeTitle — $safeHost.local</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}

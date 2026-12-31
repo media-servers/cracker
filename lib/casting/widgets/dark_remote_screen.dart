@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -219,7 +221,7 @@ class _DarkRemoteViewState extends State<DarkRemoteView> {
                   decoration: BoxDecoration(color: const Color(0xFF333333), borderRadius: BorderRadius.circular(2)),
                 ),
               ),
-              if (Platform.isAndroid && widget.batteryBanner != null) widget.batteryBanner!,
+              if ((!kIsWeb && Platform.isAndroid) && widget.batteryBanner != null) widget.batteryBanner!,
               Row(
                 children: [
                   Icon(

@@ -14,6 +14,8 @@ final class CastRelayServer {
     private var boundPort: UInt16 = 0
     private var boundIp: String?
     private var resolvedMdnsName: String?
+    private var preferredHostname: String = "cracker"
+    private var customLogoPath: String?
 
     private var upstreamUrl: String?
     private var subtitleUpstreamUrl: String?
@@ -37,10 +39,22 @@ final class CastRelayServer {
 
     var isRunning: Bool { listener != nil }
 
+    private func sanitizeDnsLabel(_ raw: String?) -> String {
+        let trimmed = (raw ?? "cracker").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let noSuffix = trimmed.hasSuffix(".local") ? String(trimmed.dropLast(6)) : trimmed
+        let replaced = noSuffix
+            .replacingOccurrences(of: "[^a-z0-9-]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let capped = String(replaced.prefix(63)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return capped.isEmpty ? "cracker" : capped
+    }
+
     func startOrUpdate(
         upstreamUrl: String,
         title: String?,
         subtitleUpstreamUrl: String?,
+        preferredHostname: String? = nil,
+        customLogoPath: String? = nil,
         completion: @escaping (Result<[String: Any?], Error>) -> Void
     ) {
         queue.async {
@@ -51,6 +65,8 @@ final class CastRelayServer {
             self.subtitleUpstreamUrl = subtitleUpstreamUrl
             self.subtitleEnabled = !(subtitleUpstreamUrl ?? "").isEmpty
             self.contentType = self.inferContentType(upstreamUrl)
+            self.preferredHostname = self.sanitizeDnsLabel(preferredHostname)
+            self.customLogoPath = customLogoPath
 
             if self.listener != nil && self.boundPort > 0, let ip = self.boundIp {
                 completion(.success(self.buildResponseMap(ip: ip, port: self.boundPort)))
@@ -290,7 +306,8 @@ final class CastRelayServer {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             let newListener = try NWListener(using: params, on: nwPort)
-            newListener.service = NWListener.Service(name: "cracker", type: "_http._tcp")
+            let targetServiceName = self.preferredHostname
+            newListener.service = NWListener.Service(name: targetServiceName, type: "_http._tcp")
 
             var completed = false
             newListener.serviceRegistrationUpdateHandler = { [weak self] change in
@@ -301,7 +318,7 @@ final class CastRelayServer {
                         .lowercased()
                         .replacingOccurrences(of: "[^a-z0-9-]+", with: "-", options: .regularExpression)
                         .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                    self?.resolvedMdnsName = slug.isEmpty ? "cracker" : slug
+                    self?.resolvedMdnsName = slug.isEmpty ? targetServiceName : slug
                 }
             }
 
@@ -336,7 +353,7 @@ final class CastRelayServer {
 
     private func buildResponseMap(ip: String, port: UInt16) -> [String: Any?] {
         let baseUrl = "http://\(ip):\(port)"
-        let mdnsHost = resolvedMdnsName ?? "cracker"
+        let mdnsHost = resolvedMdnsName ?? preferredHostname
         let mdnsUrl = "http://\(mdnsHost).local:\(port)"
         return [
             "mediaUrl": "\(baseUrl)/stream",
@@ -491,6 +508,19 @@ final class CastRelayServer {
                 }
             }
             sendSimple(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", body: Data("{\"ok\":true}".utf8))
+            return
+        }
+
+        if (path == "/favicon.png" || path == "/favicon.ico") && (method == "GET" || method == "HEAD") {
+            if let logoPath = customLogoPath, let data = try? Data(contentsOf: URL(fileURLWithPath: logoPath)), !data.isEmpty {
+                let lower = logoPath.lowercased()
+                let mime = lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+                    ? "image/jpeg"
+                    : (lower.hasSuffix(".webp") ? "image/webp" : "image/png")
+                sendSimple(connection: connection, status: "200 OK", contentType: mime, body: data, headOnly: method == "HEAD")
+            } else {
+                sendSimple(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: method == "HEAD")
+            }
             return
         }
 
@@ -667,9 +697,11 @@ final class CastRelayServer {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
         let track = hasSub ? "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" src=\"/subtitle.vtt?v=\(subtitleVersion)\" default>" : ""
+        let safeHost = resolvedMdnsName ?? preferredHostname
         return """
         <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>\(safeTitle) — Cracker</title>
+        <link rel="icon" href="/favicon.png">
+        <title>\(safeTitle) — \(safeHost).local</title>
         <style>*{box-sizing:border-box;margin:0;padding:0}html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}#wrap{display:flex;flex-direction:column;height:100%}#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}video{flex:1;width:100%;height:100%;background:#000;outline:none;min-height:0}</style>
         </head><body><div id="wrap"><div id="bar"><span id="title">\(safeTitle)</span><button id="fs" type="button">Fullscreen</button></div>
         <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous" src="/stream?v=\(mediaVersion)">\(track)</video></div>

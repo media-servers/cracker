@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:fladder/casting/models/cast_models.dart';
 import 'package:fladder/casting/protocols/airplay_client.dart';
 import 'package:fladder/casting/protocols/dlna_av_transport.dart';
+import 'package:fladder/providers/branding_provider.dart';
 import 'package:fladder/providers/cast/cast_v2_client.dart';
 import 'package:fladder/providers/syncplay/syncplay_provider.dart';
 import 'package:fladder/wrappers/players/local_media_proxy.dart';
@@ -189,7 +190,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       }
     };
 
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!(!kIsWeb && Platform.isAndroid) && !(!kIsWeb && Platform.isIOS)) {
       _desktopFallbackProxy.onBrowserConnectedChanged = _handleBrowserConnected;
       _desktopFallbackProxy.onBrowserState = _handleBrowserStateMap;
     } else {
@@ -237,7 +238,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
             break;
         }
       });
-      if (Platform.isAndroid) {
+      if ((!kIsWeb && Platform.isAndroid)) {
         unawaited(checkBatteryOptimization());
       }
     }
@@ -246,7 +247,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   final Ref ref;
 
   Future<void> _pushSyncState({required bool playing, required double positionSec}) async {
-    if ((!Platform.isAndroid && !Platform.isIOS) || !state.isRunning) return;
+    if ((!(!kIsWeb && Platform.isAndroid) && !(!kIsWeb && Platform.isIOS)) || !state.isRunning) return;
     try {
       await _channel.invokeMethod('updateSyncState', {
         'playing': playing,
@@ -484,7 +485,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<bool> checkBatteryOptimization() async {
-    if (!Platform.isAndroid) return true;
+    if (!(!kIsWeb && Platform.isAndroid)) return true;
     try {
       final res = await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations');
       final ok = res ?? true;
@@ -496,7 +497,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> requestBatteryOptimizationExemption() async {
-    if (!Platform.isAndroid) return;
+    if (!(!kIsWeb && Platform.isAndroid)) return;
     try {
       await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
     } catch (e) {
@@ -505,7 +506,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<bool> openSystemCastSettings() async {
-    if (!Platform.isAndroid) return false;
+    if (!(!kIsWeb && Platform.isAndroid)) return false;
     try {
       return (await _channel.invokeMethod<bool>('openCastSettings')) == true;
     } catch (_) {
@@ -531,9 +532,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       state = state.copyWith(devices: list);
     }
 
-    if (Platform.isAndroid || Platform.isIOS) {
+    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
       final timeoutMs = timeout.inMilliseconds;
-      final ssdpFuture = Platform.isAndroid
+      final ssdpFuture = (!kIsWeb && Platform.isAndroid)
           ? _channel.invokeListMethod<dynamic>('scanSsdpOnWifi', {
               'targets': ssdpTargets,
               'timeoutMs': timeoutMs,
@@ -685,13 +686,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     state = state.copyWith(loading: true, clearError: true);
 
     try {
-      if (Platform.isAndroid || Platform.isIOS) {
+      if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
+        final branding = ref.read(brandingProvider);
         final res = await _channel.invokeMapMethod<String, dynamic>('startGo2TvServer', {
           'upstreamUrl': effectiveUpstream,
           'title': _activeTitle,
           'subtitleUpstreamUrl': subtitleUpstreamUrl,
           'artUpstreamUrl': artUpstreamUrl,
           'allowTailscalePeers': state.settings.tailscalePeerCasting,
+          'mdnsHostname': branding.relayHostname,
+          'customLogoPath': branding.customLogoPath,
         });
         if (res == null) {
           state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');
@@ -1035,7 +1039,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   Future<void> stopAll() async {
     await disconnect();
-    if (Platform.isAndroid || Platform.isIOS) {
+    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
       try {
         await _channel.invokeMethod<bool>('stopGo2TvServer');
       } catch (_) {}
@@ -1121,7 +1125,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
     state = state.copyWith(queue: nextQueue);
-    if (Platform.isAndroid || Platform.isIOS) {
+    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
       try {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': updated.selectedAudioIndex,
@@ -1153,7 +1157,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
-    if (Platform.isAndroid || Platform.isIOS) {
+    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
       try {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': track.index,
@@ -1225,7 +1229,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     for (final d in state.devices) {
       sb.writeln('  - ${d.name} [${d.protocolLabel}] ${d.host}:${d.port}');
     }
-    if (Platform.isAndroid) {
+    if ((!kIsWeb && Platform.isAndroid)) {
       try {
         final diag = await _channel.invokeMapMethod<String, dynamic>('getCastDiagnostics');
         if (diag != null) {
@@ -1267,7 +1271,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> _sendBrowserCmd(String cmd, {double? value}) async {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
       try {
         await _channel.invokeMethod('sendBrowserCommand', {'cmd': cmd, 'value': value});
       } catch (_) {}
@@ -1277,21 +1281,21 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> _startForegroundService({required String title, required bool isPlaying}) async {
-    if (!Platform.isAndroid) return;
+    if (!(!kIsWeb && Platform.isAndroid)) return;
     try {
       await _channel.invokeMethod('startCastRelayService', {'title': title, 'isPlaying': isPlaying});
     } catch (_) {}
   }
 
   Future<void> _updateForegroundService({required bool isPlaying}) async {
-    if (!Platform.isAndroid) return;
+    if (!(!kIsWeb && Platform.isAndroid)) return;
     try {
       await _channel.invokeMethod('updateCastRelayService', {'title': _activeTitle, 'isPlaying': isPlaying});
     } catch (_) {}
   }
 
   Future<void> _stopForegroundService() async {
-    if (!Platform.isAndroid) return;
+    if (!(!kIsWeb && Platform.isAndroid)) return;
     try {
       await _channel.invokeMethod('stopCastRelayService');
     } catch (_) {}

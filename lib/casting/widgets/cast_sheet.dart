@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
@@ -10,6 +12,8 @@ import 'package:fladder/casting/models/cast_models.dart';
 import 'package:fladder/casting/widgets/dark_remote_screen.dart';
 import 'package:fladder/casting/widgets/extended_sources_sheet.dart';
 import 'package:fladder/models/item_base_model.dart';
+import 'package:fladder/providers/branding_provider.dart';
+import 'package:fladder/widgets/shared/cracker_logo.dart';
 import 'package:fladder/providers/api_provider.dart';
 import 'package:fladder/providers/syncplay/syncplay_provider.dart';
 import 'package:fladder/providers/user_provider.dart';
@@ -172,7 +176,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
   }
 
   Widget? _buildBatteryBanner(BuildContext context, CastEngineState state, CastEngineNotifier notifier) {
-    if (!Platform.isAndroid || state.ignoringBatteryOptimizations || _batteryBannerDismissed) {
+    if (!(!kIsWeb && Platform.isAndroid) || state.ignoringBatteryOptimizations || _batteryBannerDismissed) {
       return null;
     }
     final theme = Theme.of(context);
@@ -250,7 +254,10 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
               ?batteryBanner,
               Row(
                 children: [
-                  const Icon(IconsaxPlusLinear.mirroring_screen),
+                  if (ref.watch(brandingProvider.select((b) => b.customLogoPath)) != null)
+                    const CrackerLogo(size: 24, borderRadius: 6)
+                  else
+                    const Icon(IconsaxPlusLinear.mirroring_screen),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(title, style: theme.textTheme.titleLarge, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -636,7 +643,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                   const SizedBox(height: 8),
                 ],
               ),
-              if (state.isRunning || Platform.isAndroid) ...[
+              if (state.isRunning || (!kIsWeb && Platform.isAndroid)) ...[
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -646,8 +653,8 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                         icon: Icon(IconsaxPlusLinear.stop_circle, size: 16, color: theme.colorScheme.error),
                         label: Text('Stop', style: TextStyle(color: theme.colorScheme.error)),
                       ),
-                    if (state.isRunning && Platform.isAndroid) const SizedBox(width: 8),
-                    if (Platform.isAndroid)
+                    if (state.isRunning && (!kIsWeb && Platform.isAndroid)) const SizedBox(width: 8),
+                    if ((!kIsWeb && Platform.isAndroid))
                       Expanded(
                         child: Align(
                           alignment: state.isRunning ? Alignment.centerRight : Alignment.center,

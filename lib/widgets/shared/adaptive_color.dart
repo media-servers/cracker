@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:fladder/providers/branding_provider.dart';
 import 'package:fladder/providers/settings/client_settings_provider.dart';
 import 'package:fladder/theme.dart';
 import 'package:fladder/util/themes_data.dart';
@@ -79,17 +80,26 @@ class AdaptiveColorState extends ConsumerState<AdaptiveColor> with WidgetsBindin
     final isLinux = defaultTargetPlatform == TargetPlatform.linux;
     final themeColor = ref.watch(clientSettingsProvider.select((value) => value.themeColor));
     final schemeVariant = ref.watch(clientSettingsProvider.select((value) => value.schemeVariant));
+    final branding = ref.watch(brandingProvider);
+    final useLogo = branding.customLogoPath != null &&
+        branding.useLogoColors &&
+        branding.logoLightScheme != null &&
+        branding.logoDarkScheme != null;
 
     final fallbackLight = FladderTheme.defaultScheme(Brightness.light);
     final fallbackDark = FladderTheme.defaultScheme(Brightness.dark);
 
-    final baseLightTheme = themeColor == null
-        ? FladderTheme.theme(_light ?? fallbackLight, schemeVariant)
-        : FladderTheme.theme(themeColor.schemeLight, schemeVariant);
+    final baseLightTheme = useLogo
+        ? FladderTheme.theme(branding.logoLightScheme, schemeVariant)
+        : (themeColor == null
+            ? FladderTheme.theme(_light ?? fallbackLight, schemeVariant)
+            : FladderTheme.theme(themeColor.schemeLight, schemeVariant));
 
-    final baseDarkTheme = themeColor == null
-        ? FladderTheme.theme(_dark ?? fallbackDark, schemeVariant)
-        : FladderTheme.theme(themeColor.schemeDark, schemeVariant);
+    final baseDarkTheme = useLogo
+        ? FladderTheme.theme(branding.logoDarkScheme, schemeVariant)
+        : (themeColor == null
+            ? FladderTheme.theme(_dark ?? fallbackDark, schemeVariant)
+            : FladderTheme.theme(themeColor.schemeDark, schemeVariant));
 
     // Apply fonts
     final lightTheme = isLinux

@@ -35,7 +35,7 @@ class LocalMediaProxy {
   /// Upstream for the `/art.jpg` route: the picture a renderer shows beside
   /// what it plays. Null when there is none.
   String? artUpstreamUrl;
-  HttpClient? _client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  HttpClient? _client;
 
   HttpClient get _httpClient => _client ??= (HttpClient()..connectionTimeout = const Duration(seconds: 15));
 

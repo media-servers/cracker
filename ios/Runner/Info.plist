@@ -110,5 +110,38 @@
 				</array>
 			</dict>
 		</array>
+		<key>CFBundleIcons</key>
+		<dict>
+			<key>CFBundleAlternateIcons</key>
+			<dict>
+				<key>CrackerAmoled</key>
+				<dict>
+					<key>CFBundleIconFiles</key>
+					<array>
+						<string>CrackerAmoled</string>
+					</array>
+					<key>UIPrerenderedIcon</key>
+					<false/>
+				</dict>
+				<key>CrackerSunset</key>
+				<dict>
+					<key>CFBundleIconFiles</key>
+					<array>
+						<string>CrackerSunset</string>
+					</array>
+					<key>UIPrerenderedIcon</key>
+					<false/>
+				</dict>
+				<key>CrackerMono</key>
+				<dict>
+					<key>CFBundleIconFiles</key>
+					<array>
+						<string>CrackerMono</string>
+					</array>
+					<key>UIPrerenderedIcon</key>
+					<false/>
+				</dict>
+			</dict>
+		</dict>
 	</dict>
 </plist>
