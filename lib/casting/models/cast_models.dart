@@ -80,6 +80,7 @@ class CastTrackOption {
     this.language,
     this.url,
     this.isBitmap = false,
+    this.isExternal = false,
     this.codec,
   });
 
@@ -88,6 +89,7 @@ class CastTrackOption {
   final String? language;
   final String? url;
   final bool isBitmap;
+  final bool isExternal;
   final String? codec;
 }
 

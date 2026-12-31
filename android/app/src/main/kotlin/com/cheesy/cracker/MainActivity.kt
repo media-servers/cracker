@@ -145,12 +145,17 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val audioStreamPos = call.argument<Int>("audioStreamPos")
                     val startSec = call.argument<Double>("startSec") ?: 0.0
                     val totalDurationSec = call.argument<Double>("totalDurationSec") ?: 0.0
+                    val subtitleIndex = call.argument<Int>("subtitleIndex") ?: -1
+                    val subtitleStreamPos = call.argument<Int>("subtitleStreamPos") ?: 0
+                    val subtitleIsExternal = call.argument<Boolean>("subtitleIsExternal") ?: false
+                    val subtitleCodec = call.argument<String>("subtitleCodec")
+                    val burnInSubtitles = call.argument<Boolean>("burnInSubtitles") ?: false
                     go2TvExecutor.execute {
                         try {
                             val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
                             if (lanIp.isNullOrBlank()) {
                                 runOnUiThread {
-                                    result.error("NO_LAN_IP", "No physical Wi-Fi LAN IPv4 found", null)
+                                    result.error("NO_LAN_IP", "No Wi-Fi or Hotspot LAN IPv4 found", null)
                                 }
                             } else {
                                 go2TvHttpServer.customLogoPath = customLogoPath
@@ -166,6 +171,11 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                                     audioStreamPos = audioStreamPos,
                                     startSec = startSec,
                                     totalDurationSec = totalDurationSec,
+                                    subtitleIndex = subtitleIndex,
+                                    subtitleStreamPos = subtitleStreamPos,
+                                    subtitleIsExternal = subtitleIsExternal,
+                                    subtitleCodec = subtitleCodec,
+                                    burnInSubtitles = burnInSubtitles,
                                 ).toMutableMap()
                                 val boundPort = (info["boundPort"] as? Int) ?: 0
                                 val mdnsName = if (boundPort > 0) {
@@ -246,6 +256,10 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     val audioCodec = call.argument<String>("audioCodec")
                     val audioStreamPos = call.argument<Int>("audioStreamPos")
                     val startSec = call.argument<Double>("startSec")
+                    val subtitleStreamPos = call.argument<Int>("subtitleStreamPos")
+                    val subtitleIsExternal = call.argument<Boolean>("subtitleIsExternal")
+                    val subtitleCodec = call.argument<String>("subtitleCodec")
+                    val burnInSubtitles = call.argument<Boolean>("burnInSubtitles")
                     go2TvExecutor.execute {
                         go2TvHttpServer.setRelayTracks(
                             audioIndex = audioIndex,
@@ -255,6 +269,10 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                             audioCodec = audioCodec,
                             audioStreamPos = audioStreamPos,
                             startSec = startSec,
+                            subtitleStreamPos = subtitleStreamPos,
+                            subtitleIsExternal = subtitleIsExternal,
+                            subtitleCodec = subtitleCodec,
+                            burnInSubtitles = burnInSubtitles,
                         )
                         runOnUiThread { result.success(true) }
                     }

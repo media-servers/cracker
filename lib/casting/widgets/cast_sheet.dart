@@ -82,7 +82,22 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                 .toList() ??
             const <CastTrackOption>[];
         final subTracks = streams?.subStreams
-                .map((s) => CastTrackOption(index: s.index, label: s.displayTitle, url: s.url))
+                .map(
+                  (s) => CastTrackOption(
+                    index: s.index,
+                    label: s.displayTitle,
+                    url: s.url,
+                    codec: s.codec,
+                    isExternal: s.isExternal,
+                    isBitmap: const {
+                      'pgssub',
+                      'dvdsub',
+                      'hdmv_pgs_subtitle',
+                      'dvb_subtitle',
+                      'vobsub',
+                    }.contains(s.codec.toLowerCase()),
+                  ),
+                )
                 .toList() ??
             const <CastTrackOption>[];
         notifier.setQueueItem(

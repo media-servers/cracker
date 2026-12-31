@@ -693,6 +693,17 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         ? currentItem.audioTracks.indexWhere((t) => t.index == selectedAudio.index)
         : 0;
     final audioCodec = _inferAudioCodec(selectedAudio);
+    final selectedSub = (currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0)
+        ? currentItem.subtitles.where((s) => s.index == currentItem.selectedSubtitleIndex).firstOrNull
+        : null;
+    final subIndex = selectedSub?.index ?? currentItem?.selectedSubtitleIndex ?? -1;
+    final subIsExternal = selectedSub?.isExternal ?? false;
+    final subCodec = selectedSub?.codec?.trim().toLowerCase() ?? '';
+    final subPos = (currentItem != null && selectedSub != null && !subIsExternal)
+        ? currentItem.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == selectedSub.index)
+        : 0;
+    final isBitmapSub = _isBitmapSubtitle(selectedSub);
+    final burnInSub = isBitmapSub || state.settings.burnInSubtitles;
     final effectiveUpstream = _buildMuxedRelayUrl(
       _applyTranscodeMode(trimmed, mode),
       audioTrack: selectedAudio,
@@ -702,7 +713,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final hasBurnedSub = kIsWeb || !Platform.isAndroid
         ? (currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0)
         : false;
-    final effectiveSubUrl = hasBurnedSub ? null : subtitleUpstreamUrl;
+    final effectiveSubUrl = hasBurnedSub ? null : (selectedSub?.url ?? subtitleUpstreamUrl);
 
     state = state.copyWith(loading: true, clearError: true);
 
@@ -722,6 +733,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'audioStreamPos': audioPos < 0 ? 0 : audioPos,
           'startSec': state.positionSec,
           'totalDurationSec': totalDur,
+          'subtitleIndex': subIndex,
+          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
+          'subtitleIsExternal': subIsExternal,
+          'subtitleCodec': subCodec,
+          'burnInSubtitles': burnInSub,
         });
         if (res == null) {
           state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');
@@ -1173,26 +1189,26 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final selectedAudio = item.audioTracks
         .where((t) => t.index == item.selectedAudioIndex)
         .firstOrNull;
-    final subIndex = track?.index;
+    final subIndex = track?.index ?? -1;
     final isBitmap = _isBitmapSubtitle(track);
-    if (isBitmap) {
-      debugPrint(
-        '[Go2Tv.Relay] Image-based subtitle (${track?.codec ?? "bitmap"}) cannot be served as /subtitles.vtt; skipping text track.',
-      );
-    }
+    final subIsExternal = track?.isExternal ?? false;
+    final subCodec = track?.codec?.trim().toLowerCase() ?? '';
+    final subPos = (track != null && !subIsExternal)
+        ? item.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == track.index)
+        : 0;
+    final burnInSub = isBitmap || state.settings.burnInSubtitles;
     final isAndroid = !kIsWeb && Platform.isAndroid;
-    final subUrl = (isAndroid && !isBitmap) ? track?.url : null;
-    final burnInBitmap = isBitmap && state.settings.burnInSubtitles;
+    final subUrl = (isAndroid && subIndex >= 0) ? track?.url : null;
     final updatedUrl = _buildMuxedRelayUrl(
       item.upstreamUrl,
       audioTrack: selectedAudio,
       audioIndex: item.selectedAudioIndex,
-      subtitleIndex: (isAndroid && !burnInBitmap) ? null : subIndex,
+      subtitleIndex: isAndroid ? null : (subIndex >= 0 ? subIndex : null),
     );
     final updated = item.copyWith(
       upstreamUrl: updatedUrl,
       subtitleUrl: subUrl,
-      selectedSubtitleIndex: subIndex,
+      selectedSubtitleIndex: subIndex >= 0 ? subIndex : null,
     );
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
@@ -1202,8 +1218,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': updated.selectedAudioIndex,
           'subtitleIndex': subIndex,
+          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
+          'subtitleIsExternal': subIsExternal,
+          'subtitleCodec': subCodec,
+          'burnInSubtitles': burnInSub,
           'subtitleUrl': subUrl,
           'upstreamUrl': updatedUrl,
+          'startSec': state.positionSec,
         });
       } catch (_) {}
       if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
@@ -1241,6 +1262,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     );
     final audioPos = item.audioTracks.indexWhere((t) => t.index == track.index);
     final audioCodec = _inferAudioCodec(track);
+    final selectedSub = (item.selectedSubtitleIndex != null && item.selectedSubtitleIndex! >= 0)
+        ? item.subtitles.where((s) => s.index == item.selectedSubtitleIndex).firstOrNull
+        : null;
+    final subIndex = selectedSub?.index ?? item.selectedSubtitleIndex ?? -1;
+    final subIsExternal = selectedSub?.isExternal ?? false;
+    final subCodec = selectedSub?.codec?.trim().toLowerCase() ?? '';
+    final subPos = (selectedSub != null && !subIsExternal)
+        ? item.subtitles.where((s) => !s.isExternal).toList().indexWhere((s) => s.index == selectedSub.index)
+        : 0;
+    final burnInSub = _isBitmapSubtitle(selectedSub) || state.settings.burnInSubtitles;
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = item.copyWith(
       upstreamUrl: updatedUrl,
@@ -1251,8 +1282,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       try {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': track.index,
-          'subtitleIndex': item.selectedSubtitleIndex,
-          'subtitleUrl': isAndroid ? item.subtitleUrl : null,
+          'subtitleIndex': subIndex,
+          'subtitleStreamPos': subPos < 0 ? 0 : subPos,
+          'subtitleIsExternal': subIsExternal,
+          'subtitleCodec': subCodec,
+          'burnInSubtitles': burnInSub,
+          'subtitleUrl': isAndroid ? (selectedSub?.url ?? item.subtitleUrl) : null,
           'upstreamUrl': updatedUrl,
           'audioCodec': audioCodec,
           'audioStreamPos': audioPos < 0 ? 0 : audioPos,
