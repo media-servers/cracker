@@ -742,35 +742,41 @@ class Go2TvHttpServer {
     }
 
     private fun serveSubtitles(out: OutputStream, asVtt: Boolean, headOnly: Boolean, remoteIp: String) {
+        var subIdx = "-1"
+        var upstreamStatus = 200
         val raw = subtitleText ?: run {
             val subUrl = subtitleUpstreamUrl ?: run {
-                recordLog("Subtitle 404 for $remoteIp (no subtitleUpstreamUrl)")
+                Log.i(TAG, "[SUB-RELAY] idx=-1 upstream=404 bytes=0 convertedFromSrt=false preview=\"\"")
+                recordLog("[SUB-RELAY] idx=-1 upstream=404 bytes=0")
                 writeSimpleResponse(out, 404, "text/plain", "Not Found".toByteArray())
                 return
             }
+            subIdx = Regex("""(?i)/Subtitles/(\d+)/""").find(subUrl)?.groupValues?.getOrNull(1) ?: "0"
             val vttCandidate = subUrl.replace(Regex("""(?i)/Stream\.srt(?=$|\?)"""), "/Stream.vtt")
-            var (status, text, cleanUsed) = fetchUpstreamSubtitleText(vttCandidate)
-            Log.i(TAG, "Upstream subtitle $cleanUsed -> HTTP $status (${text.toByteArray(StandardCharsets.UTF_8).size} bytes)")
-            recordLog("Upstream subtitle HTTP $status (${text.length} chars) $cleanUsed")
+            var (status, text, _) = fetchUpstreamSubtitleText(vttCandidate)
             if ((status == 404 || status == 400) && vttCandidate != subUrl) {
                 val fallback = fetchUpstreamSubtitleText(subUrl)
                 status = fallback.first
                 text = fallback.second
-                cleanUsed = fallback.third
-                Log.i(TAG, "Upstream subtitle fallback $cleanUsed -> HTTP $status (${text.toByteArray(StandardCharsets.UTF_8).size} bytes)")
-                recordLog("Upstream subtitle fallback HTTP $status (${text.length} chars) $cleanUsed")
             }
+            upstreamStatus = status
             if (status !in 200..299 || text.isBlank()) {
+                Log.w(TAG, "[SUB-RELAY] idx=$subIdx upstream=$status bytes=0 convertedFromSrt=false preview=\"\"")
+                recordLog("[SUB-RELAY] idx=$subIdx upstream=$status bytes=0")
                 writeSimpleResponse(out, 502, "text/plain", "Upstream subtitle error HTTP $status".toByteArray())
                 return
             }
             text
         }
         val sanitized = sanitizeSubtitleMarkup(raw)
+        val trimmedStart = sanitized.replace("\uFEFF", "").trimStart()
+        val convertedFromSrt = asVtt && !trimmedStart.startsWith("WEBVTT")
         val outText = if (asVtt) srtToVtt(sanitized) else sanitized
         val bytes = outText.toByteArray(StandardCharsets.UTF_8)
         val ctype = if (asVtt) "text/vtt; charset=utf-8" else "text/srt; charset=utf-8"
-        recordLog("Subtitle (${if (asVtt) "vtt" else "srt"}) served to $remoteIp (${bytes.size} bytes)")
+        val preview40 = outText.replace("\n", " ").take(40).replace("\"", "'")
+        Log.i(TAG, "[SUB-RELAY] idx=$subIdx upstream=$upstreamStatus bytes=${bytes.size} convertedFromSrt=$convertedFromSrt preview=\"$preview40\"")
+        recordLog("[SUB-RELAY] idx=$subIdx upstream=$upstreamStatus bytes=${bytes.size} convertedFromSrt=$convertedFromSrt")
         writeSimpleResponse(
             out = out,
             status = 200,
@@ -1059,10 +1065,8 @@ class Go2TvHttpServer {
         val safeTitle = escapeHtml(title)
         val safeCode = escapeHtml(code)
         val safeMedia = escapeHtml(mediaPath)
-        val track = if (subPath.isNotEmpty()) {
-            """<track id="sub-track" kind="subtitles" srclang="en" label="Subtitles" src="${escapeHtml(subPath)}" default>"""
-        } else ""
         val safeHost = escapeHtml(mdnsHostLabel.ifBlank { "cracker" })
+        val initialSubEnabled = subPath.isNotEmpty()
         return """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1084,9 +1088,6 @@ button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;pad
 button:hover{background:#2d2d2d}
 #stage{position:relative;flex:1;min-height:0;display:flex;background:#000}
 video{width:100%;height:100%;background:#000;outline:none;min-height:0}
-video::cue{opacity:0;color:transparent;background:transparent}
-#subtitle-overlay{position:absolute;left:6%;right:6%;bottom:11%;text-align:center;pointer-events:none;z-index:9999;font-size:clamp(16px,2.2vw,28px);line-height:1.38;font-weight:600;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.95);white-space:pre-line}
-#subtitle-overlay span{display:inline-block;background:rgba(0,0,0,0.72);padding:4px 10px;border-radius:6px}
 #seek-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;background:#0b0b0b;border-top:1px solid #222;font-size:12px;font-variant-numeric:tabular-nums}
 #seek-bar.hidden{display:none}
 #seek{flex:1;accent-color:#f59e0b;cursor:pointer}
@@ -1106,8 +1107,8 @@ video::cue{opacity:0;color:transparent;background:transparent}
     <button id="fs" type="button">Fullscreen</button>
   </div>
   <div id="stage">
-    <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous">$track</video>
-    <div id="subtitle-overlay" aria-live="polite"></div>
+    <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
+    <div id="subtitle-overlay" style="position: absolute; bottom: 8%; left: 50%; transform: translateX(-50%); max-width: 85%; text-align: center; pointer-events: none; z-index: 9999; font-size: clamp(16px, 2.2vw, 28px); line-height: 1.4; color: #fff; background: rgba(0, 0, 0, 0.72); padding: 4px 12px; border-radius: 6px; display: none; white-space: pre-line;"></div>
     <div id="unlock-overlay" role="dialog" aria-label="Unlock Playback">
       <button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button>
     </div>
@@ -1123,7 +1124,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
 (function(){
   const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),code='$safeCode';
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,hls=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastSyncAt=0,lastMediaVer=$mediaVersion,lastSubVer=$subtitleVersion,syncUnlockTimer=null;
+  let ws=null,rt=null,hls=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastSyncAt=0,lastMediaVer=$mediaVersion,lastSubVer=$subtitleVersion,subEnabled=$initialSubEnabled,vttCues=[],syncUnlockTimer=null;
   function fmtTime(sec){
     if(!Number.isFinite(sec)||sec<0)sec=0;
     const tot=Math.floor(sec),h=Math.floor(tot/3600),m=Math.floor((tot%3600)/60),sc=tot%60;
@@ -1145,50 +1146,94 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       timeLbl.textContent=fmtTime(pos)+' / --:--';
     }
   }
+  function parseVttTime(ts){
+    const parts=ts.trim().replace(',','.').split(':');
+    if(parts.length===3)return (parseFloat(parts[0])*3600)+(parseFloat(parts[1])*60)+parseFloat(parts[2]);
+    if(parts.length===2)return (parseFloat(parts[0])*60)+parseFloat(parts[1]);
+    return NaN;
+  }
+  function parseVtt(text){
+    const cues=[];
+    const blocks=String(text||'').replace(/\uFEFF/g,'').replace(/\r\n/g,'\n').split(/\n{2,}/);
+    const timeRe=/((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})/;
+    for(let i=0;i<blocks.length;i++){
+      const lines=blocks[i].trim().split('\n');
+      let tIdx=-1,m=null;
+      for(let j=0;j<lines.length;j++){
+        m=lines[j].match(timeRe);
+        if(m){tIdx=j;break;}
+      }
+      if(tIdx===-1||!m)continue;
+      const start=parseVttTime(m[1]),end=parseVttTime(m[2]);
+      if(!Number.isFinite(start)||!Number.isFinite(end))continue;
+      const txt=lines.slice(tIdx+1).join('\n').replace(/\{\\an\d+\}/gi,'').replace(/<\/?[^>]+>/g,'').trim();
+      if(txt)cues.push({start:start,end:end,text:txt});
+    }
+    return cues;
+  }
   function renderSubOverlay(){
     if(!subOverlay)return;
-    const tr=document.getElementById('sub-track')||document.getElementById('sub');
-    const track=tr&&tr.track?tr.track:(v.textTracks&&v.textTracks.length>0?v.textTracks[v.textTracks.length-1]:null);
-    if(!track||track.mode==='disabled'||!track.activeCues||track.activeCues.length===0){
-      subOverlay.innerHTML='';
+    if(!subEnabled){
+      subOverlay.innerText='';
+      subOverlay.style.display='none';
       return;
     }
-    const lines=[];
-    for(let i=0;i<track.activeCues.length;i++){
-      const txt=(track.activeCues[i].text||'').replace(/<[^>]+>/g,'').trim();
-      if(txt)lines.push(txt);
-    }
-    if(lines.length===0){subOverlay.innerHTML='';return;}
-    subOverlay.innerHTML='';
-    const sp=document.createElement('span');
-    sp.textContent=lines.join('\n');
-    subOverlay.appendChild(sp);
-  }
-  function forceSubShowing(){
-    const tr=document.getElementById('sub-track')||document.getElementById('sub');
-    if(tr&&tr.track){
-      tr.track.mode='showing';
-      tr.track.oncuechange=renderSubOverlay;
-    }
-    if(v.textTracks&&v.textTracks.length>0){
-      for(let i=0;i<v.textTracks.length;i++){
-        const isLast=(i===v.textTracks.length-1);
-        v.textTracks[i].mode=isLast?'showing':'disabled';
-        if(isLast)v.textTracks[i].oncuechange=renderSubOverlay;
+    const cur=absPos();
+    const active=[];
+    if(vttCues.length>0){
+      for(let i=0;i<vttCues.length;i++){
+        if(cur>=vttCues[i].start&&cur<=vttCues[i].end)active.push(vttCues[i].text);
+      }
+    }else if(v.textTracks&&v.textTracks.length>0){
+      for(let tIdx=0;tIdx<v.textTracks.length;tIdx++){
+        const tr=v.textTracks[tIdx];
+        if(tr.mode==='disabled')tr.mode='hidden';
+        if(tr.activeCues&&tr.activeCues.length>0){
+          for(let cIdx=0;cIdx<tr.activeCues.length;cIdx++){
+            const txt=(tr.activeCues[cIdx].text||'').replace(/\{\\an\d+\}/gi,'').replace(/<[^>]+>/g,'').trim();
+            if(txt)active.push(txt);
+          }
+          break;
+        }
       }
     }
-    renderSubOverlay();
+    if(active.length>0){
+      subOverlay.innerText=active.join('\n');
+      subOverlay.style.display='block';
+    }else{
+      subOverlay.innerText='';
+      subOverlay.style.display='none';
+    }
+  }
+  function fetchSubtitles(ver){
+    if(!subEnabled){
+      vttCues=[];
+      renderSubOverlay();
+      return;
+    }
+    fetch('/subtitles.vtt?v='+ver,{cache:'no-store'}).then(function(res){
+      return res.text().then(function(body){
+        const cues=res.ok?parseVtt(body):[];
+        vttCues=cues;
+        console.log('[SUB-UI] fetch status='+res.status+' cues='+cues.length+' first='+(cues[0]?cues[0].start:'none')+'->'+(cues[0]?cues[0].end:'none'));
+        renderSubOverlay();
+      });
+    }).catch(function(err){
+      console.log('[SUB-UI] fetch status=0 cues=0 first=none->none');
+      vttCues=[];
+      renderSubOverlay();
+    });
   }
   function attachMedia(src,resumeSec,shouldPlay){
     if(hls){try{hls.destroy();}catch(_){}hls=null;}
     const isHls=src&&src.toLowerCase().indexOf('.m3u8')!==-1;
     if(isHls&&window.Hls&&window.Hls.isSupported()){
-      hls=new window.Hls({enableWorker:true,lowLatencyMode:false});
+      hls=new window.Hls({enableWorker:true,lowLatencyMode:false,enableCEA708Captions:true});
       hls.loadSource(src);
       hls.attachMedia(v);
       hls.on(window.Hls.Events.MANIFEST_PARSED,function(){
         if(resumeSec>0)v.currentTime=resumeSec;
-        forceSubShowing();
+        renderSubOverlay();
         if(shouldPlay)safePlay();
       });
     }else{
@@ -1196,16 +1241,13 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       v.addEventListener('loadedmetadata',function onMeta(){
         v.removeEventListener('loadedmetadata',onMeta);
         if(resumeSec>0)v.currentTime=resumeSec;
-        forceSubShowing();
+        renderSubOverlay();
         if(shouldPlay)safePlay();
       });
       v.load();
     }
   }
-  v.addEventListener('loadedmetadata',forceSubShowing);
-  v.addEventListener('load',forceSubShowing);
-  const initTr=document.getElementById('sub-track');
-  if(initTr){initTr.addEventListener('load',forceSubShowing);forceSubShowing();}
+  v.addEventListener('timeupdate',renderSubOverlay);
   seekEl.addEventListener('input',function(){
     isScrubbing=true;
     const dur=effDur();
@@ -1242,6 +1284,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     else{pollSyncState();}
   });
   attachMedia(window.BROWSER_MEDIA_URL,0,true);
+  fetchSubtitles(lastSubVer);
   updateTimeline();
   function applyRemoteSync(fn){
     isApplyingRemoteSync=true;
@@ -1253,16 +1296,8 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:absPos()})}).catch(function(){});
   }
   function applySubtitleTrack(enabled,subVer){
-    const old=document.getElementById('sub-track')||document.getElementById('sub');if(old)old.remove();
-    if(v.textTracks){for(let i=0;i<v.textTracks.length;i++){v.textTracks[i].mode='disabled';v.textTracks[i].oncuechange=null;}}
-    if(!enabled){
-      if(subOverlay)subOverlay.innerHTML='';
-      return;
-    }
-    const k=document.createElement('track');k.id='sub-track';k.kind='subtitles';k.srclang='en';k.label='Subtitles';k.src='/subtitles.vtt?v='+subVer;k.default=true;
-    k.addEventListener('load',forceSubShowing);
-    v.appendChild(k);
-    forceSubShowing();
+    subEnabled=!!enabled;
+    fetchSubtitles(subVer);
   }
   function pollSyncState(){
     fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(st){
