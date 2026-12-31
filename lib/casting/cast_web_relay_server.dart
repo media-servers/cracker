@@ -639,13 +639,14 @@ video{width:100%;height:100%;background:#000;outline:none;min-height:0}
     <button id="fs" type="button">Fullscreen</button>
   </div>
   <div id="stage">
-    <video id="v" controls autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
+    <video id="v" autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
     <div id="subtitle-overlay" style="position: absolute; bottom: 8%; left: 50%; transform: translateX(-50%); max-width: 85%; text-align: center; pointer-events: none; z-index: 9999; font-size: clamp(16px, 2.2vw, 28px); line-height: 1.4; color: #fff; background: rgba(0, 0, 0, 0.72); padding: 4px 12px; border-radius: 6px; display: none; white-space: pre-line;"></div>
     <div id="unlock-overlay" role="dialog" aria-label="Unlock Playback">
       <button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button>
     </div>
   </div>
   <div id="seek-bar" class="${_totalDurationSec > 0 ? '' : 'hidden'}">
+    <button id="pp" type="button">Pause</button>
     <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
     <span id="time-label">00:00 / 00:00</span>
   </div>
@@ -654,7 +655,7 @@ video{width:100%;height:100%;background:#000;outline:none;min-height:0}
 window.MEDIA_DURATION_SEC=$_totalDurationSec;
 window.BROWSER_MEDIA_URL='$safeMedia';
 (function(){
-  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label');
+  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),ppBtn=document.getElementById('pp');
   v.muted=false;v.playsInline=true;
   let ws=null,rt=null,hls=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=$_subtitleVersion,subEnabled=$initialSubEnabled,vttCues=[];
   function fmtTime(sec){
@@ -823,10 +824,13 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       }catch(_){}
     };
   }
-  v.addEventListener('play',function(){sendState();postSyncAction('play');});
-  v.addEventListener('pause',function(){sendState();postSyncAction('pause');});
+  function togglePlay(){if(v.paused||v.ended)safePlay();else v.pause();}
+  ppBtn.addEventListener('click',togglePlay);
+  v.addEventListener('click',togglePlay);
+  v.addEventListener('play',function(){ppBtn.textContent='Pause';sendState();postSyncAction('play');});
+  v.addEventListener('pause',function(){ppBtn.textContent='Play';sendState();postSyncAction('pause');});
   v.addEventListener('seeked',function(){sendState();postSyncAction('seek');});
-  f.addEventListener('click',function(){if(!document.fullscreenElement)document.getElementById('stage').requestFullscreen().catch(function(){});else document.exitFullscreen().catch(function(){});});
+  f.addEventListener('click',function(){if(!document.fullscreenElement)document.getElementById('wrap').requestFullscreen().catch(function(){});else document.exitFullscreen().catch(function(){});});
   attachMedia(window.BROWSER_MEDIA_URL,0,true);
   fetchSubtitles(lastSubVer);
   updateTimeline();
