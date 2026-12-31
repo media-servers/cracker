@@ -217,15 +217,20 @@ class Go2TvHttpServer {
         artUpstreamUrl: String? = null,
         allowTailscalePeers: Boolean = false,
     ): Map<String, Any?> {
+        val isBurnedSub = upstreamUrl.contains("SubtitleMethod=Encode", ignoreCase = true)
         this.upstreamUrl = upstreamUrl
-        this.subtitleUpstreamUrl = subtitleUpstreamUrl?.takeIf { it.isNotBlank() }
-        this.subtitleText = subtitleText
+        this.subtitleUpstreamUrl = if (isBurnedSub) null else subtitleUpstreamUrl?.takeIf { it.isNotBlank() }
+        this.subtitleText = if (isBurnedSub) null else subtitleText
+        this.subtitleEnabled = !isBurnedSub && (this.subtitleUpstreamUrl != null || this.subtitleText != null)
         this.artUpstreamUrl = artUpstreamUrl?.takeIf { it.isNotBlank() }
         this.allowTailscalePeers = allowTailscalePeers
         if (!title.isNullOrBlank()) {
             this.mediaTitle = title.trim()
         }
         this.contentType = probeContentType(upstreamUrl)
+        val masked = upstreamUrl.replace(Regex("(?i)(api_key=)[^&]+"), "$1***")
+        Log.i(TAG, "startOrUpdate upstream=$masked")
+        recordLog("startOrUpdate upstream=$masked")
 
         if (!isRunning || boundIp != lanIp) {
             stopServerSocketOnly()
@@ -369,7 +374,8 @@ class Go2TvHttpServer {
             ) {
                 val hasStream = !upstreamUrl.isNullOrBlank() && secret.isNotEmpty()
                 val html = if (hasStream) {
-                    val hasSub = subtitleEnabled || subtitleUpstreamUrl != null || subtitleText != null
+                    val isBurnedSub = upstreamUrl?.contains("SubtitleMethod=Encode", ignoreCase = true) == true
+                    val hasSub = !isBurnedSub && (subtitleEnabled || subtitleUpstreamUrl != null || subtitleText != null)
                     val mediaPath = "/stream?v=$mediaVersion"
                     val subPath = if (hasSub) "/subtitle.vtt?v=$subtitleVersion" else ""
                     buildBrowserReceiverHtml(mediaTitle, browserCode, mediaPath, subPath)

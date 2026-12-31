@@ -685,12 +685,14 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final selectedAudio = currentItem?.audioTracks
         .where((t) => t.index == currentItem.selectedAudioIndex)
         .firstOrNull;
-    final effectiveUpstream = _ensureBrowserSafeAudio(
+    final effectiveUpstream = _buildMuxedRelayUrl(
       _applyTranscodeMode(trimmed, mode),
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
       subtitleIndex: currentItem?.selectedSubtitleIndex,
     );
+    final hasBurnedSub = currentItem?.selectedSubtitleIndex != null && currentItem!.selectedSubtitleIndex! >= 0;
+    final effectiveSubUrl = hasBurnedSub ? null : subtitleUpstreamUrl;
 
     state = state.copyWith(loading: true, clearError: true);
 
@@ -700,7 +702,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         final res = await _channel.invokeMapMethod<String, dynamic>('startGo2TvServer', {
           'upstreamUrl': effectiveUpstream,
           'title': _activeTitle,
-          'subtitleUpstreamUrl': subtitleUpstreamUrl,
+          'subtitleUpstreamUrl': effectiveSubUrl,
           'artUpstreamUrl': artUpstreamUrl,
           'allowTailscalePeers': state.settings.tailscalePeerCasting,
           'mdnsHostname': branding.relayHostname,
@@ -1127,18 +1129,20 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
-    final uri = Uri.parse(item.upstreamUrl);
-    final qp = Map<String, String>.from(uri.queryParameters);
-    if (track != null) {
-      qp['SubtitleStreamIndex'] = track.index.toString();
-    } else {
-      qp.remove('SubtitleStreamIndex');
-    }
-    final updatedUrl = uri.replace(queryParameters: qp).toString();
+    final selectedAudio = item.audioTracks
+        .where((t) => t.index == item.selectedAudioIndex)
+        .firstOrNull;
+    final subIndex = track?.index;
+    final updatedUrl = _buildMuxedRelayUrl(
+      item.upstreamUrl,
+      audioTrack: selectedAudio,
+      audioIndex: item.selectedAudioIndex,
+      subtitleIndex: subIndex,
+    );
     final updated = item.copyWith(
       upstreamUrl: updatedUrl,
-      subtitleUrl: track?.url,
-      selectedSubtitleIndex: track?.index,
+      subtitleUrl: null,
+      selectedSubtitleIndex: subIndex,
     );
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
@@ -1147,16 +1151,26 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       try {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': updated.selectedAudioIndex,
-          'subtitleIndex': track?.index,
-          'subtitleUrl': track?.url,
+          'subtitleIndex': subIndex,
+          'subtitleUrl': null,
           'upstreamUrl': updatedUrl,
         });
       } catch (_) {}
+      if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
+        await castToDevice(
+          state.selectedDevice!,
+          upstreamUrl: updatedUrl,
+          title: updated.title,
+          subtitleUpstreamUrl: null,
+          artUpstreamUrl: updated.artUrl,
+          resumePositionSec: state.positionSec,
+        );
+      }
     } else {
       await startServer(
         upstreamUrl: updatedUrl,
         title: updated.title,
-        subtitleUpstreamUrl: track?.url,
+        subtitleUpstreamUrl: null,
         artUpstreamUrl: updated.artUrl,
       );
     }
@@ -1168,10 +1182,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final uri = Uri.parse(item.upstreamUrl);
     final qp = Map<String, String>.from(uri.queryParameters);
     qp['AudioStreamIndex'] = track.index.toString();
-    if (item.selectedSubtitleIndex != null) {
-      qp['SubtitleStreamIndex'] = item.selectedSubtitleIndex.toString();
-    }
-    final updatedUrl = _ensureBrowserSafeAudio(
+    final updatedUrl = _buildMuxedRelayUrl(
       uri.replace(queryParameters: qp).toString(),
       audioTrack: track,
       audioIndex: track.index,
@@ -1188,7 +1199,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         await _channel.invokeMethod('setRelayTracks', {
           'audioIndex': track.index,
           'subtitleIndex': item.selectedSubtitleIndex,
-          'subtitleUrl': item.subtitleUrl,
+          'subtitleUrl': null,
           'upstreamUrl': updatedUrl,
         });
       } catch (_) {}
@@ -1197,7 +1208,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           state.selectedDevice!,
           upstreamUrl: updatedUrl,
           title: item.title,
-          subtitleUpstreamUrl: item.subtitleUrl,
+          subtitleUpstreamUrl: null,
           artUpstreamUrl: item.artUrl,
           resumePositionSec: state.positionSec,
         );
@@ -1206,7 +1217,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       await startServer(
         upstreamUrl: updatedUrl,
         title: item.title,
-        subtitleUpstreamUrl: item.subtitleUrl,
+        subtitleUpstreamUrl: null,
         artUpstreamUrl: item.artUrl,
       );
     }
@@ -1306,21 +1317,26 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     return uri.replace(queryParameters: qp).toString();
   }
 
-  String _ensureBrowserSafeAudio(
+  String _buildMuxedRelayUrl(
     String url, {
     CastTrackOption? audioTrack,
     int? audioIndex,
     int? subtitleIndex,
   }) {
-    final uri = Uri.tryParse(url);
+    var uri = Uri.tryParse(url);
     if (uri == null) return url;
 
     final qp = Map<String, String>.from(uri.queryParameters);
-    if (audioIndex != null && !qp.containsKey('AudioStreamIndex')) {
+    if (audioIndex != null) {
       qp['AudioStreamIndex'] = audioIndex.toString();
     }
-    if (subtitleIndex != null && !qp.containsKey('SubtitleStreamIndex')) {
+
+    final hasSub = subtitleIndex != null && subtitleIndex >= 0;
+    if (hasSub) {
       qp['SubtitleStreamIndex'] = subtitleIndex.toString();
+      qp['SubtitleMethod'] = 'Encode';
+    } else {
+      qp.removeWhere((k, _) => k.toLowerCase() == 'subtitlestreamindex' || k.toLowerCase() == 'subtitlemethod');
     }
 
     final rawCodec = audioTrack?.codec?.trim().toLowerCase() ?? '';
@@ -1336,13 +1352,29 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     }
 
     const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
-    if (detectedCodec.isNotEmpty && !browserSafeCodecs.contains(detectedCodec)) {
+    final needsAudioTranscode = detectedCodec.isNotEmpty && !browserSafeCodecs.contains(detectedCodec);
+
+    if (needsAudioTranscode || hasSub) {
+      // Rewrite /Videos/{id}/stream* to progressive /Videos/{id}/stream.mp4
+      final segs = List<String>.from(uri.pathSegments);
+      final vIdx = segs.indexWhere((s) => s.toLowerCase() == 'videos');
+      if (vIdx >= 0 && vIdx + 2 < segs.length && segs[vIdx + 2].toLowerCase().startsWith('stream')) {
+        segs[vIdx + 2] = 'stream.mp4';
+        if (!qp.containsKey('MediaSourceId')) {
+          qp['MediaSourceId'] = segs[vIdx + 1];
+        }
+        uri = uri.replace(pathSegments: segs);
+      }
       qp.removeWhere((k, _) => k.toLowerCase() == 'static');
+      qp['Static'] = 'false';
       qp['AudioCodec'] = 'aac';
       qp['MaxAudioChannels'] = '2';
       qp['AudioBitRate'] = '192000';
-      qp['TranscodingContainer'] = 'mp4';
-      qp['VideoCodec'] = 'copy';
+      if (!hasSub) {
+        qp['VideoCodec'] = 'copy';
+      } else {
+        qp.removeWhere((k, _) => k.toLowerCase() == 'videocodec');
+      }
       qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
 
@@ -1351,7 +1383,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       RegExp(r'(api_key=)[^&]+', caseSensitive: false),
       r'$1***',
     );
-    debugPrint('[Go2Tv.Relay] Upstream URL (codec=$detectedCodec): $maskedUrl');
+    debugPrint('[Go2Tv.Relay] Upstream URL (codec=$detectedCodec sub=${hasSub ? subtitleIndex : "off"}): $maskedUrl');
     return finalUrl;
   }
 

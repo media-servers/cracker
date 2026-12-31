@@ -58,15 +58,18 @@ final class CastRelayServer {
         completion: @escaping (Result<[String: Any?], Error>) -> Void
     ) {
         queue.async {
+            let isBurnedSub = upstreamUrl.range(of: "SubtitleMethod=Encode", options: .caseInsensitive) != nil
             self.upstreamUrl = upstreamUrl
             if let t = title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
                 self.mediaTitle = t
             }
-            self.subtitleUpstreamUrl = subtitleUpstreamUrl
-            self.subtitleEnabled = !(subtitleUpstreamUrl ?? "").isEmpty
+            self.subtitleUpstreamUrl = isBurnedSub ? nil : subtitleUpstreamUrl
+            self.subtitleEnabled = !isBurnedSub && !(subtitleUpstreamUrl ?? "").isEmpty
             self.contentType = self.inferContentType(upstreamUrl)
             self.preferredHostname = self.sanitizeDnsLabel(preferredHostname)
             self.customLogoPath = customLogoPath
+            let masked = upstreamUrl.replacingOccurrences(of: #"(?i)(api_key=)[^&]+"#, with: "$1***", options: .regularExpression)
+            NSLog("[CastRelayServer] startOrUpdate upstream=%@", masked)
 
             if self.listener != nil && self.boundPort > 0, let ip = self.boundIp {
                 completion(.success(self.buildResponseMap(ip: ip, port: self.boundPort)))
@@ -528,8 +531,9 @@ final class CastRelayServer {
         }
 
         if (path == "/" || path.hasPrefix("/r/")) && (method == "GET" || method == "HEAD") {
+            let isBurnedSub = (upstreamUrl ?? "").range(of: "SubtitleMethod=Encode", options: .caseInsensitive) != nil
             let html = (upstreamUrl?.isEmpty == false)
-                ? buildPlayerHtml(title: mediaTitle, hasSub: subtitleEnabled || subtitleUpstreamUrl != nil)
+                ? buildPlayerHtml(title: mediaTitle, hasSub: !isBurnedSub && (subtitleEnabled || subtitleUpstreamUrl != nil))
                 : buildNoActiveCastHtml()
             sendSimple(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8), headOnly: method == "HEAD")
             return
