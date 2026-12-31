@@ -1,10 +1,6 @@
-import 'dart:ui' as ui;
-
 import 'package:material_ui/material_ui.dart';
 
-import 'package:flutter_svg/flutter_svg.dart';
-
-import 'package:fladder/util/theme_extensions.dart';
+import 'package:fladder/widgets/shared/cracker_logo.dart';
 
 class FladderIcon extends StatelessWidget {
   final double size;
@@ -12,28 +8,9 @@ class FladderIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        ShaderMask(
-          shaderCallback: (Rect bounds) {
-            return ui.Gradient.linear(
-              const Offset(30, 30),
-              const Offset(80, 80),
-              [
-                Theme.of(context).colorScheme.primary,
-                Theme.of(context).colorScheme.secondary,
-              ],
-            );
-          },
-          child: SvgPicture.asset(
-            "icons/fladder_icon.svg",
-            width: size,
-            colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
-          ),
-        ),
-      ],
+    return CrackerLogo(
+      size: size,
+      borderRadius: size * 0.18,
     );
   }
 }
@@ -45,10 +22,9 @@ class FladderIconOutlined extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SvgPicture.asset(
-      "icons/fladder_icon_outline.svg",
-      width: size,
-      colorFilter: ColorFilter.mode(color ?? context.colors.onSurfaceVariant, BlendMode.srcATop),
+    return CrackerLogo(
+      size: size,
+      borderRadius: size * 0.18,
     );
   }
 }

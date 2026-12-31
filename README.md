@@ -43,9 +43,9 @@
       <p><sub>Resume playback, browse latest movies, and jump straight into SyncPlay groups.</sub></p>
     </td>
     <td align="center" width="50%">
-      <p><b>Cast Sheet (<code>cracker.local</code>)</b></p>
+      <p><b>Cast Sheet (LAN / Tailscale / <code>cracker.local</code>)</b></p>
       <img src="docs/screenshots/cast_sheet.png" width="300" alt="Cast Sheet (cracker.local)" />
-      <p><sub>Zero-code web relay URL, Google Cast / DLNA / AirPlay receivers, phone-side tracks, and SyncPlay status.</sub></p>
+      <p><sub>LAN/Hotspot, Tailscale, and Split DNS <code>.local</code> relay URLs, Google Cast / DLNA / AirPlay receivers, phone-side tracks, and SyncPlay status.</sub></p>
     </td>
   </tr>
   <tr>
@@ -69,7 +69,7 @@
 <div align="center">
   <h3>Hands-Off TV Web Player (<code>http://cracker.local</code>)</h3>
   <img src="docs/screenshots/web_player.png" width="820" alt="Hands-Off TV Web Player" />
-  <p><sub>Clean, uncluttered HTML5 player served on-demand over Wi-Fi &mdash; audio tracks, WebVTT subtitles, and SyncPlay stay controlled from your phone.</sub></p>
+  <p><sub>HLS.js player with full-duration seeking, standalone WebVTT subtitles (<code>/subtitles.vtt</code>), and SyncPlay controlled straight from your phone.</sub></p>
 </div>
 
 ---
@@ -78,8 +78,8 @@
 
 | Feature | What It Does |
 |---|---|
-| **On-Demand <code>cracker.local</code> Web Relay** | Binds port <code>80</code> first on supported Android 13+ kernels (fallback <code>3500&ndash;4499</code>) with a Tailnet-safe HTTP/<code>206</code> Range proxy and zero code to type on TVs. |
-| **Phone-Side Audio &amp; Subtitle Control** | Keeps the TV player uncluttered; pushes WebVTT subtitles (<code>/subtitle.vtt</code>) and Jellyfin <code>AudioStreamIndex</code> switches straight from your phone. |
+| **On-Demand HLS.js Web Relay** | Binds <code>0.0.0.0</code> (port <code>80</code> first on Android 13+, fallback <code>3500&ndash;4499</code>) and surfaces copyable <strong>LAN / Hotspot</strong>, <strong>Tailscale</strong> (<code>100.x.y.z</code>), and <strong><code>cracker.local</code></strong> URLs with zero code to type on TVs. |
+| **Receiver-Smart Audio &amp; Subtitles** | Sends direct upstream URLs to native receivers (Kodi / DLNA) for lossless surround &amp; PGS/VobSub, and drives HLS.js + standalone WebVTT (<code>/subtitles.vtt</code>) in browser <code>#subtitle-overlay</code>. |
 | **SyncPlay + Cast Bridge** | Group <code>Play</code> / <code>Pause</code> / <code>Seek</code> / <code>Stop</code> drives the cast target and suppresses double audio on the phone. |
 | **Wired External Display Mode** | Dedicated secondary screen UI on Android (<code>VideoPresentation</code> + <code>DisplayManager</code>) and USB-C/HDMI iPhones (<code>UIWindowSceneSessionRoleExternalDisplay</code>). |
 | **Multi-Protocol Casting** | One-tap Google Cast (CastV2), DLNA <code>AVTransport</code> SOAP, AirPlay 2, and AMOLED Dark Remote with background keep-alive. |
