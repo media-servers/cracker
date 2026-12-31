@@ -1127,7 +1127,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
+    final uri = Uri.parse(item.upstreamUrl);
+    final qp = Map<String, String>.from(uri.queryParameters);
+    if (track != null) {
+      qp['SubtitleStreamIndex'] = track.index.toString();
+    } else {
+      qp.remove('SubtitleStreamIndex');
+    }
+    final updatedUrl = uri.replace(queryParameters: qp).toString();
     final updated = item.copyWith(
+      upstreamUrl: updatedUrl,
       subtitleUrl: track?.url,
       selectedSubtitleIndex: track?.index,
     );
@@ -1140,12 +1149,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'audioIndex': updated.selectedAudioIndex,
           'subtitleIndex': track?.index,
           'subtitleUrl': track?.url,
-          'upstreamUrl': updated.upstreamUrl,
+          'upstreamUrl': updatedUrl,
         });
       } catch (_) {}
     } else {
       await startServer(
-        upstreamUrl: updated.upstreamUrl,
+        upstreamUrl: updatedUrl,
         title: updated.title,
         subtitleUpstreamUrl: track?.url,
         artUpstreamUrl: updated.artUrl,
@@ -1183,6 +1192,16 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           'upstreamUrl': updatedUrl,
         });
       } catch (_) {}
+      if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
+        await castToDevice(
+          state.selectedDevice!,
+          upstreamUrl: updatedUrl,
+          title: item.title,
+          subtitleUpstreamUrl: item.subtitleUrl,
+          artUpstreamUrl: item.artUrl,
+          resumePositionSec: state.positionSec,
+        );
+      }
     } else {
       await startServer(
         upstreamUrl: updatedUrl,
@@ -1296,6 +1315,14 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
 
+    final qp = Map<String, String>.from(uri.queryParameters);
+    if (audioIndex != null && !qp.containsKey('AudioStreamIndex')) {
+      qp['AudioStreamIndex'] = audioIndex.toString();
+    }
+    if (subtitleIndex != null && !qp.containsKey('SubtitleStreamIndex')) {
+      qp['SubtitleStreamIndex'] = subtitleIndex.toString();
+    }
+
     final rawCodec = audioTrack?.codec?.trim().toLowerCase() ?? '';
     final labelLower = audioTrack?.label.toLowerCase() ?? '';
     String detectedCodec = rawCodec;
@@ -1309,20 +1336,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     }
 
     const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
-    if (detectedCodec.isEmpty || browserSafeCodecs.contains(detectedCodec)) {
-      return url;
+    if (detectedCodec.isNotEmpty && !browserSafeCodecs.contains(detectedCodec)) {
+      qp.remove('static');
+      qp['AudioCodec'] = 'aac';
+      qp['MaxAudioChannels'] = '2';
+      qp.putIfAbsent('CopyTimestamps', () => 'true');
     }
 
-    final qp = Map<String, String>.from(uri.queryParameters);
-    qp.remove('static');
-    qp['AudioCodec'] = 'aac';
-    qp['MaxAudioChannels'] = '2';
-    if (audioIndex != null && !qp.containsKey('AudioStreamIndex')) {
-      qp['AudioStreamIndex'] = audioIndex.toString();
-    }
-    if (subtitleIndex != null && !qp.containsKey('SubtitleStreamIndex')) {
-      qp['SubtitleStreamIndex'] = subtitleIndex.toString();
-    }
     return uri.replace(queryParameters: qp).toString();
   }
 

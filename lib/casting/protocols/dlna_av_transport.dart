@@ -65,6 +65,9 @@ class DlnaAvTransportClient {
   }) async {
     _controlUrl = controlUrl;
     _renderingControlUrl = renderingControlUrl;
+    try {
+      await stop();
+    } catch (_) {}
     final didl = _buildDidlMetadata(mediaUrl: mediaUrl, title: title, contentType: contentType);
     await _sendSoap(
       url: controlUrl,
@@ -228,6 +231,8 @@ class DlnaAvTransportClient {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     try {
       final req = await client.postUrl(Uri.parse(url));
+      req.persistentConnection = false;
+      req.headers.set(HttpHeaders.connectionHeader, 'close');
       req.headers.set(HttpHeaders.contentTypeHeader, 'text/xml; charset="utf-8"');
       req.headers.set('SOAPACTION', '"$namespace#$action"');
       req.add(utf8.encode(envelope));
