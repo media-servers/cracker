@@ -327,7 +327,9 @@ class CastWebRelayServer {
         return;
       }
 
-      if (path == '/sync/state') {
+      if (path == '/sync/state' || path == '/state') {
+        final subEnabled =
+            _selectedSubtitleIndex >= 0 && (_subtitleUpstreamUrl?.isNotEmpty ?? false);
         req.response.headers.contentType = ContentType.json;
         req.response.headers.set('Cache-Control', 'no-store');
         req.response.write(jsonEncode({
@@ -336,7 +338,7 @@ class CastWebRelayServer {
           'updatedAt': _syncUpdatedAtMs,
           'mediaVersion': _mediaVersion,
           'subtitleVersion': _subtitleVersion,
-          'subtitleEnabled': _selectedSubtitleIndex >= 0 && _subtitleUpstreamUrl != null,
+          'subtitleEnabled': subEnabled,
           'mediaUrl': _browserMediaPath(),
         }));
         await req.response.close();
@@ -423,6 +425,19 @@ class CastWebRelayServer {
     if (isPlaylist) {
       final rawBytes = await proxyResp.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
       var text = utf8.decode(rawBytes, allowMalformed: true);
+      if (path == '/media/master.m3u8') {
+        final codecMatches = RegExp(r'CODECS="([^"]+)"')
+            .allMatches(text)
+            .map((m) => m.group(1) ?? '')
+            .where((s) => s.isNotEmpty)
+            .toSet()
+            .join(',');
+        final maskedUpstream = _browserMediaUrl.replaceAll(
+          RegExp(r'((?:api_key|ApiKey)=)[^&]+', caseSensitive: false),
+          r'$1***',
+        );
+        _log('[AUDIO-RELAY] upstream=$maskedUpstream status=${proxyResp.statusCode} codecs=${codecMatches.isEmpty ? "none" : codecMatches}');
+      }
       // Rewrite MediaProxy's http://<ip>:<port>/... URLs to /media/... so
       // Tailscale and .local clients keep all segment requests on same origin.
       text = text.replaceAll(base, '/media');
@@ -460,8 +475,9 @@ class CastWebRelayServer {
   /// converting SRT via `dart_cast`'s [SubtitleConverter.srtToVtt].
   Future<void> _serveSubtitles(HttpRequest req) async {
     final subUrl = _subtitleUpstreamUrl;
-    if (subUrl == null || subUrl.isEmpty || _selectedSubtitleIndex < 0) {
-      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex upstream=0 bytes=0');
+    final subEnabled = _selectedSubtitleIndex >= 0 && (subUrl?.isNotEmpty ?? false);
+    if (!subEnabled || subUrl == null) {
+      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=0 bytes=0');
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
       return;
@@ -499,7 +515,7 @@ class CastWebRelayServer {
     }
 
     if (fetchedBytes == null) {
-      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex upstream=$lastStatus bytes=0');
+      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=$lastStatus bytes=0');
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
       return;
@@ -512,7 +528,7 @@ class CastWebRelayServer {
         : SubtitleConverter.srtToVtt(decoded);
     final outBytes = utf8.encode(vtt);
 
-    _log('[SUB-RELAY] idx=$_selectedSubtitleIndex upstream=$lastStatus bytes=${outBytes.length}');
+    _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=$lastStatus bytes=${outBytes.length}');
 
     req.response.statusCode = HttpStatus.ok;
     req.response.headers.contentType = ContentType('text', 'vtt', charset: 'utf-8');
@@ -729,11 +745,11 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       return res.text().then(function(body){
         const cues=res.ok?parseVtt(body):[];
         vttCues=cues;
-        console.log('[SUB-UI] fetch status='+res.status+' cues='+cues.length);
+        console.log('[SUB-UI] enabled='+subEnabled+' status='+res.status+' cues='+cues.length);
         renderSubOverlay();
       });
     }).catch(function(){
-      console.log('[SUB-UI] fetch status=0 cues=0');
+      console.log('[SUB-UI] enabled='+subEnabled+' status=0 cues=0');
       vttCues=[];renderSubOverlay();
     });
   }
@@ -776,13 +792,13 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}
   function hideUnlock(){uWrap.classList.remove('show');}
   function safePlay(){
-    v.muted=false;
+    v.muted=false;v.volume=1;
     const p=v.play();
     if(p&&typeof p.then==='function'){
       p.then(function(){hideUnlock();}).catch(function(err){if(err&&err.name==='NotAllowedError')showUnlock();});
     }
   }
-  uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;v.play().catch(function(){});});
+  uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;v.volume=1;v.play().catch(function(){});});
   function sendState(){
     if(!ws||ws.readyState!==1)return;
     ws.send(JSON.stringify({isPlaying:!v.paused&&!v.ended,buffering:buf,position:absPos(),duration:effDur(),volume:v.volume,muted:v.muted}));

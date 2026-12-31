@@ -779,9 +779,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
     );
-    final effectiveSubUrl = (selectedSub != null && !_isBitmapSubtitle(selectedSub))
-        ? (selectedSub.url ?? subtitleUpstreamUrl)
-        : (selectedSub == null ? subtitleUpstreamUrl : null);
+    final effectiveSubUrl = _resolveSubtitleUpstreamUrl(
+      trimmed,
+      selectedSub,
+      subtitleUpstreamUrl,
+    );
 
     state = state.copyWith(loading: true, clearError: true);
 
@@ -1245,12 +1247,57 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         c == 'vobsub';
   }
 
+  String? _resolveSubtitleUpstreamUrl(
+    String mediaUpstreamUrl,
+    CastTrackOption? track,
+    String? fallbackUrl,
+  ) {
+    if (track == null) return fallbackUrl;
+    if (track.index < 0 || _isBitmapSubtitle(track)) return null;
+    if (track.url != null && track.url!.isNotEmpty) return track.url;
+    final uri = Uri.tryParse(mediaUpstreamUrl);
+    if (uri == null) return fallbackUrl;
+    final segs = List<String>.from(uri.pathSegments);
+    final vIdx = segs.indexWhere((s) => s.toLowerCase() == 'videos');
+    if (vIdx < 0 || vIdx + 1 >= segs.length) return fallbackUrl;
+    final itemId = segs[vIdx + 1];
+    final mediaSourceId = uri.queryParameters['MediaSourceId'] ??
+        uri.queryParameters['mediaSourceId'] ??
+        itemId;
+    final prefix = segs.sublist(0, vIdx);
+    final subSegs = <String>[
+      ...prefix,
+      'Videos',
+      itemId,
+      mediaSourceId,
+      'Subtitles',
+      track.index.toString(),
+      '0',
+      'Stream.vtt',
+    ];
+    String? token;
+    uri.queryParameters.forEach((k, v) {
+      if ((k.toLowerCase() == 'api_key' || k.toLowerCase() == 'apikey') &&
+          v.isNotEmpty) {
+        token ??= v;
+      }
+    });
+    return uri
+        .replace(
+          pathSegments: subSegs,
+          queryParameters: token != null ? {'ApiKey': token!} : null,
+        )
+        .toString();
+  }
+
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
     final subIndex = track?.index ?? -1;
     final isBitmap = _isBitmapSubtitle(track);
-    final subUrl = (subIndex >= 0 && !isBitmap) ? track?.url : null;
+    final subUrl = (subIndex >= 0 && !isBitmap)
+        ? _resolveSubtitleUpstreamUrl(item.upstreamUrl, track, null)
+        : null;
     final updated = item.copyWith(
       subtitleUrl: subUrl,
       selectedSubtitleIndex: subIndex >= 0 ? subIndex : null,
@@ -1294,9 +1341,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final selectedSub = (item.selectedSubtitleIndex != null && item.selectedSubtitleIndex! >= 0)
         ? item.subtitles.where((s) => s.index == item.selectedSubtitleIndex).firstOrNull
         : null;
-    final subUrl = (selectedSub != null && !_isBitmapSubtitle(selectedSub))
-        ? (selectedSub.url ?? item.subtitleUrl)
-        : null;
+    final subUrl = _resolveSubtitleUpstreamUrl(
+      item.upstreamUrl,
+      selectedSub,
+      (selectedSub != null && !_isBitmapSubtitle(selectedSub)) ? item.subtitleUrl : null,
+    );
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = item.copyWith(
       upstreamUrl: directUrl,
@@ -1475,7 +1524,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         'audiobitrate',
       }.contains(k.toLowerCase()),
     );
-    if (audioIndex != null) {
+    if (audioIndex != null && audioIndex >= 0) {
       qp['AudioStreamIndex'] = audioIndex.toString();
     }
     qp['Static'] = 'true';
@@ -1492,8 +1541,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
     final qp = Map<String, String>.from(uri.queryParameters);
     qp.removeWhere((k, _) => k.toLowerCase() == 'subtitlestreamindex' || k.toLowerCase() == 'subtitlemethod');
-    if (audioIndex != null) {
-      qp['AudioStreamIndex'] = audioIndex.toString();
+    final effectiveAudioIdx = audioIndex ?? audioTrack?.index;
+    if (effectiveAudioIdx != null && effectiveAudioIdx >= 0) {
+      qp['AudioStreamIndex'] = effectiveAudioIdx.toString();
     }
 
     final detectedCodec = _inferAudioCodec(audioTrack);
