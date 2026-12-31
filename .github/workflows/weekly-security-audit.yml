@@ -83,9 +83,11 @@ jobs:
           CUR_VERSION=$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')
           CUR_NAME="${CUR_VERSION%%+*}"
           CUR_BUILD="${CUR_VERSION##*+}"
-          OFFSET=$(( $(git rev-list --count HEAD) + 1 - 40 ))
-          if [ "$OFFSET" -lt 0 ]; then
-            OFFSET=0
+          LAST_BUMP_SHA=$(git log -G'^version:' -n 1 --format=%H -- pubspec.yaml)
+          if [ -n "$LAST_BUMP_SHA" ]; then
+            OFFSET=$(( $(git log "${LAST_BUMP_SHA}..HEAD" --invert-grep --grep='\[skip ci\]' --grep='\[ci skip\]' --oneline | wc -l | tr -d ' ') + 1 ))
+          else
+            OFFSET=1
           fi
           IFS='.' read -r MAJ MIN PAT <<< "$CUR_NAME"
           NEXT_NAME="${MAJ:-1}.${MIN:-0}.$(( ${PAT:-0} + OFFSET ))"

@@ -34,9 +34,10 @@ jobs:
           if [ "$PUBSPEC_BUILD" = "$PUBSPEC_VERSION" ] || [ -z "$PUBSPEC_BUILD" ]; then
             PUBSPEC_BUILD=100
           fi
-          COMMIT_COUNT=$(git rev-list --count HEAD)
-          OFFSET=$(( COMMIT_COUNT - 40 ))
-          if [ "$OFFSET" -lt 0 ]; then
+          LAST_BUMP_SHA=$(git log -G'^version:' -n 1 --format=%H -- pubspec.yaml)
+          if [ -n "$LAST_BUMP_SHA" ]; then
+            OFFSET=$(git log "${LAST_BUMP_SHA}..HEAD" --invert-grep --grep='\[skip ci\]' --grep='\[ci skip\]' --oneline | wc -l | tr -d ' ')
+          else
             OFFSET=0
           fi
           BUILD_NUMBER=$(( PUBSPEC_BUILD + OFFSET ))
