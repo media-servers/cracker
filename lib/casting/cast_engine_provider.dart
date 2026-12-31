@@ -7,13 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import 'package:fladder/casting/cast_web_relay_server.dart';
 import 'package:fladder/casting/models/cast_models.dart';
 import 'package:fladder/casting/protocols/airplay_client.dart';
 import 'package:fladder/casting/protocols/dlna_av_transport.dart';
 import 'package:fladder/providers/branding_provider.dart';
 import 'package:fladder/providers/cast/cast_v2_client.dart';
 import 'package:fladder/providers/syncplay/syncplay_provider.dart';
-import 'package:fladder/wrappers/players/local_media_proxy.dart';
 
 class CastEngineState {
   const CastEngineState({
@@ -194,10 +194,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       }
     };
 
-    if (!(!kIsWeb && Platform.isAndroid) && !(!kIsWeb && Platform.isIOS)) {
-      _desktopFallbackProxy.onBrowserConnectedChanged = _handleBrowserConnected;
-      _desktopFallbackProxy.onBrowserState = _handleBrowserStateMap;
-    } else {
+    _relayServer.onBrowserConnectedChanged = _handleBrowserConnected;
+    _relayServer.onBrowserState = _handleBrowserStateMap;
+    _relayServer.onSyncAction = _handleSyncActionJson;
+
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       _channel.setMethodCallHandler((call) async {
         switch (call.method) {
           case 'onCastNotificationAction':
@@ -206,43 +207,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
             if (action == 'pause') await pause();
             if (action == 'stop') await stopAll();
             break;
-          case 'onBrowserConnectedChanged':
-            _handleBrowserConnected(call.arguments == true);
-            break;
-          case 'onBrowserState':
-            final raw = call.arguments as String?;
-            if (raw != null) {
-              try {
-                final map = jsonDecode(raw);
-                if (map is Map<String, dynamic>) _handleBrowserStateMap(map);
-              } catch (_) {}
-            }
-            break;
           case 'onSyncAction':
             final raw = call.arguments as String?;
-            if (raw != null) {
-              try {
-                final map = jsonDecode(raw);
-                if (map is Map<String, dynamic>) {
-                  final type = map['type']?.toString();
-                  final posSec = (map['positionSec'] as num?)?.toDouble() ?? state.positionSec;
-                  if (ref.read(syncPlayProvider).isInGroup) {
-                    final sp = ref.read(syncPlayProvider.notifier);
-                    if (type == 'play') {
-                      unawaited(sp.requestPlay());
-                    } else if (type == 'pause') {
-                      unawaited(sp.requestPause());
-                    } else if (type == 'seek') {
-                      unawaited(sp.requestSeek((posSec * 10000000).round()));
-                    }
-                  }
-                }
-              } catch (_) {}
-            }
+            if (raw != null) _handleSyncActionJson(raw);
             break;
         }
       });
-      if ((!kIsWeb && Platform.isAndroid)) {
+      if (!kIsWeb && Platform.isAndroid) {
         unawaited(checkBatteryOptimization());
       }
     }
@@ -250,14 +221,29 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   final Ref ref;
 
-  Future<void> _pushSyncState({required bool playing, required double positionSec}) async {
-    if ((!(!kIsWeb && Platform.isAndroid) && !(!kIsWeb && Platform.isIOS)) || !state.isRunning) return;
+  void _handleSyncActionJson(String raw) {
     try {
-      await _channel.invokeMethod('updateSyncState', {
-        'playing': playing,
-        'positionSec': positionSec,
-      });
+      final map = jsonDecode(raw);
+      if (map is Map<String, dynamic>) {
+        final type = map['type']?.toString();
+        final posSec = (map['positionSec'] as num?)?.toDouble() ?? state.positionSec;
+        if (ref.read(syncPlayProvider).isInGroup) {
+          final sp = ref.read(syncPlayProvider.notifier);
+          if (type == 'play') {
+            unawaited(sp.requestPlay());
+          } else if (type == 'pause') {
+            unawaited(sp.requestPause());
+          } else if (type == 'seek') {
+            unawaited(sp.requestSeek((posSec * 10000000).round()));
+          }
+        }
+      }
     } catch (_) {}
+  }
+
+  Future<void> _pushSyncState({required bool playing, required double positionSec}) async {
+    if (!state.isRunning) return;
+    _relayServer.updateSyncState(playing: playing, positionSec: positionSec);
   }
 
   Future<void> syncFromGroup({required String command, double? positionSec}) async {
@@ -306,7 +292,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   final CastV2Client _castClient = CastV2Client();
   final DlnaAvTransportClient _dlnaClient = DlnaAvTransportClient();
   final AirPlayClient _airPlayClient = AirPlayClient();
-  final LocalMediaProxy _desktopFallbackProxy = LocalMediaProxy();
+  final CastWebRelayServer _relayServer = CastWebRelayServer();
 
   String _activeTitle = 'Cracker Cast';
   double _fallbackDurationSec = 0;
@@ -672,6 +658,94 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     }
   }
 
+  static bool _isTailscaleIp(String ip) {
+    final parts = ip.split('.');
+    if (parts.length != 4) return false;
+    final a = int.tryParse(parts[0]);
+    final b = int.tryParse(parts[1]);
+    return a == 100 && b != null && b >= 64 && b <= 127;
+  }
+
+  static bool _isRfc1918(String ip) {
+    final parts = ip.split('.');
+    if (parts.length != 4) return false;
+    final a = int.tryParse(parts[0]);
+    final b = int.tryParse(parts[1]);
+    if (a == null || b == null) return false;
+    if (a == 10) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    return false;
+  }
+
+  static bool _isSkippedInterface(String name) {
+    final n = name.toLowerCase();
+    return n == 'lo' ||
+        n.startsWith('tun') ||
+        n.startsWith('ppp') ||
+        n.startsWith('wg') ||
+        n.startsWith('utun') ||
+        n.startsWith('tailscale') ||
+        n.startsWith('rmnet') ||
+        n.startsWith('ccmni') ||
+        n.startsWith('pdp');
+  }
+
+  Future<({String? lanIp, String? tailscaleIp})> _resolveNetworkIps() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final info = await _channel.invokeMapMethod<String, dynamic>('getCastNetworkInfo');
+        if (info != null) {
+          final lan = info['lanIp'] as String?;
+          final ts = info['tailscaleIp'] as String?;
+          if (lan != null && lan.isNotEmpty) {
+            return (lanIp: lan, tailscaleIp: ts);
+          }
+        }
+      } catch (_) {}
+    }
+
+    String? wifiLan;
+    String? hotspotLan;
+    String? usbLan;
+    String? fallbackLan;
+    String? tailscaleIp;
+
+    try {
+      final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (final iface in ifaces) {
+        final name = iface.name.toLowerCase();
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          if (addr.isLoopback || addr.isLinkLocal) continue;
+          if (_isTailscaleIp(ip)) {
+            if (name.startsWith('tun') || name.startsWith('tailscale') || name.startsWith('utun')) {
+              tailscaleIp ??= ip;
+            }
+            continue;
+          }
+          if (_isSkippedInterface(name)) continue;
+          if (!_isRfc1918(ip)) continue;
+
+          if (name == 'wlan0' || name == 'eth0' || name == 'en0') {
+            wifiLan ??= ip;
+          } else if (name == 'ap0' || name == 'wlan1' || name == 'swlan0' || name == 'softap0') {
+            hotspotLan ??= ip;
+          } else if (name == 'rndis0' || name == 'usb0') {
+            usbLan ??= ip;
+          } else {
+            fallbackLan ??= ip;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return (
+      lanIp: wifiLan ?? hotspotLan ?? usbLan ?? fallbackLan,
+      tailscaleIp: tailscaleIp,
+    );
+  }
+
   Future<String?> startServer({
     required String upstreamUrl,
     String? title,
@@ -705,82 +779,81 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
     );
-    final effectiveSubUrl = selectedSub?.url ?? subtitleUpstreamUrl;
+    final effectiveSubUrl = (selectedSub != null && !_isBitmapSubtitle(selectedSub))
+        ? (selectedSub.url ?? subtitleUpstreamUrl)
+        : (selectedSub == null ? subtitleUpstreamUrl : null);
 
     state = state.copyWith(loading: true, clearError: true);
 
     try {
-      if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
-        final branding = ref.read(brandingProvider);
-        final totalDur = _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec;
-        final res = await _channel.invokeMapMethod<String, dynamic>('startGo2TvServer', {
-          'upstreamUrl': effectiveUpstream,
-          'title': _activeTitle,
-          'subtitleUpstreamUrl': effectiveSubUrl,
-          'artUpstreamUrl': artUpstreamUrl,
-          'allowTailscalePeers': state.settings.tailscalePeerCasting,
-          'mdnsHostname': branding.relayHostname,
-          'customLogoPath': branding.customLogoPath,
-          'browserMediaUrl': browserMediaUrl,
-          'totalDurationSec': totalDur,
-        });
-        if (res == null) {
-          state = state.copyWith(loading: false, error: 'Failed to start native Go2Tv HTTP server.');
-          return null;
-        }
-        final mediaUrl = res['mediaUrl'] as String?;
-        final vttUrl = res['vttUrl'] as String?;
-        final browserUrl = res['browserUrl'] as String?;
-        final browserCode = res['browserCode'] as String?;
-        final mdnsUrl = res['mdnsUrl'] as String?;
-        final tailscaleUrl = res['tailscaleUrl'] as String?;
-        final contentType = (res['contentType'] as String?) ?? 'video/mp4';
-        final boundIp = res['boundIp'] as String?;
-        final boundPort = (res['boundPort'] as num?)?.toInt();
-
-        state = state.copyWith(
-          isRunning: true,
-          loading: false,
-          relayUrl: mediaUrl,
-          subtitleVttUrl: vttUrl,
-          upstreamUrl: trimmed,
-          browserUrl: browserUrl,
-          browserCode: browserCode,
-          mdnsUrl: mdnsUrl,
-          tailscaleUrl: tailscaleUrl,
-          contentType: contentType,
-          boundIp: boundIp,
-          boundPort: boundPort,
-        );
-        if (state.casting) {
-          unawaited(_startForegroundService(title: _activeTitle, isPlaying: state.playerState != 'PAUSED'));
-        }
-        return mediaUrl;
-      }
-
-      // Non-Android fallback (unit tests / desktop)
-      _desktopFallbackProxy.setBrowserTitle(_activeTitle);
-      _desktopFallbackProxy.subtitleUpstreamUrl = subtitleUpstreamUrl;
-      _desktopFallbackProxy.artUpstreamUrl = artUpstreamUrl;
-      final url = await _desktopFallbackProxy.start(effectiveUpstream);
-      if (url == null) {
-        state = state.copyWith(loading: false, error: 'No LAN IP address found.');
+      final ips = await _resolveNetworkIps();
+      final lanIp = ips.lanIp;
+      final tailscaleIp = ips.tailscaleIp;
+      if (lanIp == null || lanIp.isEmpty) {
+        state = state.copyWith(loading: false, error: 'No Wi-Fi or Hotspot LAN IPv4 found.');
         return null;
       }
-      final uri = Uri.parse(url);
+
+      final branding = ref.read(brandingProvider);
+      final totalDur = _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec;
+
+      await _relayServer.startOrUpdate(
+        upstreamUrl: effectiveUpstream,
+        browserMediaUrl: browserMediaUrl,
+        title: _activeTitle,
+        subtitleUpstreamUrl: effectiveSubUrl,
+        artUpstreamUrl: artUpstreamUrl,
+        mdnsHostLabel: branding.relayHostname,
+        customLogoPath: branding.customLogoPath,
+        totalDurationSec: totalDur,
+        audioIndex: currentItem?.selectedAudioIndex ?? -1,
+        subtitleIndex: currentItem?.selectedSubtitleIndex ?? -1,
+        targetDeviceIp: state.selectedDevice?.host,
+      );
+
+      final boundPort = _relayServer.boundPort;
+      final portSuffix = boundPort == 80 ? '' : ':$boundPort';
+
+      String? mdnsName;
+      if (!kIsWeb && Platform.isAndroid && boundPort > 0) {
+        try {
+          mdnsName = await _channel.invokeMethod<String>('registerMdnsService', {
+            'port': boundPort,
+            'mdnsHostname': branding.relayHostname,
+          });
+        } catch (_) {}
+      }
+
+      final browserUrl = 'http://$lanIp$portSuffix';
+      final tailscaleUrl = (tailscaleIp != null && tailscaleIp.isNotEmpty)
+          ? 'http://$tailscaleIp$portSuffix'
+          : null;
+      final mdnsUrl = (mdnsName != null && mdnsName.isNotEmpty)
+          ? 'http://$mdnsName.local$portSuffix'
+          : null;
+      final mediaUrl = _relayServer.proxiedDirectUrl ?? '$browserUrl/media/stream.mp4';
+      final vttUrl = effectiveSubUrl != null ? '$browserUrl/subtitles.vtt' : null;
+
       state = state.copyWith(
         isRunning: true,
         loading: false,
-        relayUrl: url,
-        subtitleVttUrl: subtitleUpstreamUrl != null ? _desktopFallbackProxy.vttUrlFor(uri) : null,
+        relayUrl: mediaUrl,
+        subtitleVttUrl: vttUrl,
         upstreamUrl: trimmed,
-        browserUrl: _desktopFallbackProxy.browserUrl,
-        browserCode: _desktopFallbackProxy.browserCode,
-        contentType: _desktopFallbackProxy.contentType,
-        boundIp: uri.host,
-        boundPort: uri.port,
+        browserUrl: browserUrl,
+        browserCode: _relayServer.browserCode,
+        mdnsUrl: mdnsUrl,
+        tailscaleUrl: tailscaleUrl,
+        contentType: browserMediaUrl.toLowerCase().contains('.m3u8')
+            ? 'application/x-mpegURL'
+            : 'video/mp4',
+        boundIp: lanIp,
+        boundPort: boundPort,
       );
-      return url;
+      if (state.casting) {
+        unawaited(_startForegroundService(title: _activeTitle, isPlaying: state.playerState != 'PAUSED'));
+      }
+      return mediaUrl;
     } on PlatformException catch (e) {
       if (!state.casting) unawaited(_stopForegroundService());
       state = state.copyWith(loading: false, error: e.message ?? 'Native Cast server error.');
@@ -883,12 +956,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           audioTrack: selectedAudio,
           audioIndex: state.currentItem?.selectedAudioIndex,
         );
+        final proxiedCastUrl = _relayServer.registerDirectCastMedia(castMediaUrl);
         final castType = castMediaUrl.toLowerCase().contains('.m3u8')
             ? 'application/x-mpegURL'
             : state.contentType;
         await _castClient.connect(device.host, port: device.port);
         await _castClient.loadMedia(
-          mediaUrl: castMediaUrl,
+          mediaUrl: proxiedCastUrl,
           contentType: castType,
           title: title,
           subtitleVttUrl: state.subtitleVttUrl,
@@ -1085,12 +1159,11 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
   Future<void> stopAll() async {
     await disconnect();
-    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
+    await _relayServer.stop();
+    if (!kIsWeb && Platform.isAndroid) {
       try {
-        await _channel.invokeMethod<bool>('stopGo2TvServer');
+        await _channel.invokeMethod<bool>('unregisterMdnsService');
       } catch (_) {}
-    } else {
-      await _desktopFallbackProxy.stop();
     }
     state = CastEngineState(
       devices: state.devices,
@@ -1185,31 +1258,25 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
     state = state.copyWith(queue: nextQueue);
-    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
-      try {
-        await _channel.invokeMethod('setRelayTracks', {
-          'audioIndex': updated.selectedAudioIndex,
-          'subtitleIndex': subIndex,
-          'subtitleUrl': subUrl,
-          'upstreamUrl': updated.upstreamUrl,
-        });
-      } catch (_) {}
-      if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
-        await castToDevice(
-          state.selectedDevice!,
-          upstreamUrl: updated.upstreamUrl,
-          title: updated.title,
-          subtitleUpstreamUrl: subUrl,
-          artUpstreamUrl: updated.artUrl,
-          resumePositionSec: state.positionSec,
-        );
-      }
-    } else {
-      await startServer(
+    _relayServer.updateTracks(
+      audioIndex: updated.selectedAudioIndex,
+      subtitleIndex: subIndex,
+      subtitleUrl: subUrl,
+      upstreamUrl: updated.upstreamUrl,
+    );
+    if (state.browserUrl != null) {
+      state = state.copyWith(
+        subtitleVttUrl: subUrl != null ? '${state.browserUrl}/subtitles.vtt' : null,
+      );
+    }
+    if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
+      await castToDevice(
+        state.selectedDevice!,
         upstreamUrl: updated.upstreamUrl,
         title: updated.title,
         subtitleUpstreamUrl: subUrl,
         artUpstreamUrl: updated.artUrl,
+        resumePositionSec: state.positionSec,
       );
     }
   }
@@ -1217,6 +1284,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectAudioTrack(CastTrackOption track) async {
     final item = state.currentItem;
     if (item == null) return;
+    final savedPos = state.positionSec;
     final directUrl = _buildDirectUpstreamUrl(item.upstreamUrl, audioIndex: track.index);
     final browserUrl = _buildBrowserHlsOrMp4Url(
       item.upstreamUrl,
@@ -1235,32 +1303,21 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
-    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
-      try {
-        await _channel.invokeMethod('setRelayTracks', {
-          'audioIndex': track.index,
-          'subtitleIndex': item.selectedSubtitleIndex ?? -1,
-          'subtitleUrl': subUrl,
-          'upstreamUrl': directUrl,
-          'browserMediaUrl': browserUrl,
-        });
-      } catch (_) {}
-      if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
-        await castToDevice(
-          state.selectedDevice!,
-          upstreamUrl: directUrl,
-          title: item.title,
-          subtitleUpstreamUrl: subUrl,
-          artUpstreamUrl: item.artUrl,
-          resumePositionSec: state.positionSec,
-        );
-      }
-    } else {
-      await startServer(
+    _relayServer.updateTracks(
+      audioIndex: track.index,
+      subtitleIndex: item.selectedSubtitleIndex ?? -1,
+      subtitleUrl: subUrl,
+      upstreamUrl: directUrl,
+      browserMediaUrl: browserUrl,
+    );
+    if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
+      await castToDevice(
+        state.selectedDevice!,
         upstreamUrl: directUrl,
         title: item.title,
         subtitleUpstreamUrl: subUrl,
         artUpstreamUrl: item.artUrl,
+        resumePositionSec: savedPos,
       );
     }
   }
@@ -1473,13 +1530,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   Future<void> _sendBrowserCmd(String cmd, {double? value}) async {
-    if ((!kIsWeb && Platform.isAndroid) || (!kIsWeb && Platform.isIOS)) {
-      try {
-        await _channel.invokeMethod('sendBrowserCommand', {'cmd': cmd, 'value': value});
-      } catch (_) {}
-    } else {
-      _desktopFallbackProxy.sendBrowserCommand(cmd, value: value);
-    }
+    _relayServer.sendBrowserCommand(cmd, value: value);
   }
 
   Future<void> _startForegroundService({required String title, required bool isPlaying}) async {
@@ -1510,7 +1561,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     _dlnaClient.disconnect();
     _airPlayClient.disconnect();
     _castClient.dispose();
-    _desktopFallbackProxy.stop();
+    _relayServer.stop();
     super.dispose();
   }
 }

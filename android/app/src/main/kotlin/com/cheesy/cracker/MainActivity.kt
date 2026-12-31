@@ -47,7 +47,6 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
     private val pendingLocalNetworkCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var requestingLocalNetworkPermission = false
     private lateinit var wifiDiscoveryHelper: WifiDiscoveryHelper
-    private val go2TvHttpServer = com.cheesy.cracker.cast.Go2TvHttpServer()
     private val go2TvExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun ensureLocalNetworkPermission(onResult: (Boolean) -> Unit) {
@@ -83,21 +82,6 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.cheesy.cracker/cast_discovery"
         )
-        go2TvHttpServer.onBrowserConnectedChanged = { connected ->
-            runOnUiThread {
-                castDiscoveryChannel.invokeMethod("onBrowserConnectedChanged", connected)
-            }
-        }
-        go2TvHttpServer.onBrowserState = { rawJson ->
-            runOnUiThread {
-                castDiscoveryChannel.invokeMethod("onBrowserState", rawJson)
-            }
-        }
-        go2TvHttpServer.onSyncAction = { rawJson ->
-            runOnUiThread {
-                castDiscoveryChannel.invokeMethod("onSyncAction", rawJson)
-            }
-        }
         com.cheesy.cracker.player.ExternalPlaybackService.castActionListener = { action ->
             runOnUiThread {
                 castDiscoveryChannel.invokeMethod("onCastNotificationAction", action)
@@ -132,64 +116,40 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     }
                 }
 
-                "startGo2TvServer" -> {
-                    val upstreamUrl = call.argument<String>("upstreamUrl") ?: ""
-                    val title = call.argument<String>("title")
-                    val subtitleUpstreamUrl = call.argument<String>("subtitleUpstreamUrl")
-                    val subtitleText = call.argument<String>("subtitleText")
-                    val artUpstreamUrl = call.argument<String>("artUpstreamUrl")
-                    val allowTailscalePeers = call.argument<Boolean>("allowTailscalePeers") ?: false
-                    val mdnsHostname = call.argument<String>("mdnsHostname") ?: "cracker"
-                    val customLogoPath = call.argument<String>("customLogoPath")
-                    val browserMediaUrl = call.argument<String>("browserMediaUrl")
-                    val totalDurationSec = call.argument<Double>("totalDurationSec") ?: 0.0
+                "getCastNetworkInfo" -> {
                     go2TvExecutor.execute {
-                        try {
-                            val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
-                            val tailscaleIp = wifiDiscoveryHelper.getTailscaleIpv4()
-                            if (lanIp.isNullOrBlank()) {
-                                runOnUiThread {
-                                    result.error("NO_LAN_IP", "No Wi-Fi or Hotspot LAN IPv4 found", null)
-                                }
-                            } else {
-                                go2TvHttpServer.customLogoPath = customLogoPath
-                                val info = go2TvHttpServer.startOrUpdate(
-                                    upstreamUrl = upstreamUrl,
-                                    lanIp = lanIp,
-                                    title = title,
-                                    subtitleUpstreamUrl = subtitleUpstreamUrl,
-                                    subtitleText = subtitleText,
-                                    artUpstreamUrl = artUpstreamUrl,
-                                    allowTailscalePeers = allowTailscalePeers,
-                                    browserMediaUrl = browserMediaUrl,
-                                    totalDurationSec = totalDurationSec,
-                                ).toMutableMap()
-                                val boundPort = (info["boundPort"] as? Int) ?: 0
-                                val mdnsName = if (boundPort > 0) {
-                                    wifiDiscoveryHelper.registerHttpService(boundPort, mdnsHostname)
-                                } else {
-                                    null
-                                }
-                                go2TvHttpServer.mdnsHostLabel = mdnsName ?: mdnsHostname
-                                info["mdnsName"] = mdnsName
-                                val portSuffix = if (boundPort == 80) "" else ":$boundPort"
-                                info["mdnsUrl"] = if (!mdnsName.isNullOrBlank() && boundPort > 0) {
-                                    "http://$mdnsName.local$portSuffix"
-                                } else {
-                                    null
-                                }
-                                info["tailscaleUrl"] = if (!tailscaleIp.isNullOrBlank() && boundPort > 0) {
-                                    "http://$tailscaleIp$portSuffix"
-                                } else {
-                                    null
-                                }
-                                runOnUiThread { result.success(info) }
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                result.error("SERVER_ERROR", e.message ?: "Failed to start Go2TvHttpServer", null)
-                            }
+                        val lanIp = wifiDiscoveryHelper.getPhysicalWifiLanIp()
+                        val tailscaleIp = wifiDiscoveryHelper.getTailscaleIpv4()
+                        val netInfo = wifiDiscoveryHelper.getNetworkInfo()
+                        runOnUiThread {
+                            result.success(
+                                mapOf(
+                                    "lanIp" to lanIp,
+                                    "tailscaleIp" to tailscaleIp,
+                                    "networkInfo" to netInfo,
+                                )
+                            )
                         }
+                    }
+                }
+
+                "registerMdnsService" -> {
+                    val port = call.argument<Int>("port") ?: 0
+                    val mdnsHostname = call.argument<String>("mdnsHostname") ?: "cracker"
+                    go2TvExecutor.execute {
+                        val mdnsName = if (port > 0) {
+                            wifiDiscoveryHelper.registerHttpService(port, mdnsHostname)
+                        } else {
+                            null
+                        }
+                        runOnUiThread { result.success(mdnsName) }
+                    }
+                }
+
+                "unregisterMdnsService" -> {
+                    go2TvExecutor.execute {
+                        wifiDiscoveryHelper.unregisterHttpService()
+                        runOnUiThread { result.success(true) }
                     }
                 }
 
@@ -223,70 +183,13 @@ class MainActivity : AudioServiceFragmentActivity(), NativeVideoActivity {
                     }
                 }
 
-                "stopGo2TvServer" -> {
-                    go2TvExecutor.execute {
-                        wifiDiscoveryHelper.unregisterHttpService()
-                        go2TvHttpServer.stop()
-                        runOnUiThread { result.success(true) }
-                    }
-                }
-
-                "updateSyncState" -> {
-                    val playing = call.argument<Boolean>("playing") ?: false
-                    val positionSec = call.argument<Double>("positionSec") ?: 0.0
-                    go2TvExecutor.execute {
-                        go2TvHttpServer.updateSyncState(playing, positionSec)
-                        runOnUiThread { result.success(true) }
-                    }
-                }
-
-                "setRelayTracks" -> {
-                    val audioIndex = call.argument<Int>("audioIndex")
-                    val subtitleIndex = call.argument<Int>("subtitleIndex")
-                    val subtitleUrl = call.argument<String>("subtitleUrl")
-                    val upstreamUrl = call.argument<String>("upstreamUrl")
-                    val browserMediaUrl = call.argument<String>("browserMediaUrl")
-                    go2TvExecutor.execute {
-                        go2TvHttpServer.setRelayTracks(
-                            audioIndex = audioIndex,
-                            subtitleIndex = subtitleIndex,
-                            subtitleUrl = subtitleUrl,
-                            upstreamUrlOverride = upstreamUrl,
-                            browserMediaUrlOverride = browserMediaUrl,
-                        )
-                        runOnUiThread { result.success(true) }
-                    }
-                }
-
-                "sendBrowserCommand" -> {
-                    val cmd = call.argument<String>("cmd") ?: ""
-                    val value = call.argument<Double>("value")
-                    val url = call.argument<String>("url")
-                    val title = call.argument<String>("title")
-                    val subtitleUrl = call.argument<String>("subtitleUrl")
-                    go2TvExecutor.execute {
-                        go2TvHttpServer.sendBrowserCommand(
-                            cmd = cmd,
-                            value = value,
-                            url = url,
-                            title = title,
-                            subtitleUrl = subtitleUrl,
-                        )
-                        runOnUiThread { result.success(true) }
-                    }
-                }
-
                 "getCastDiagnostics" -> {
                     go2TvExecutor.execute {
                         val netInfo = wifiDiscoveryHelper.getNetworkInfo()
-                        val ifaceInfo = go2TvHttpServer.getNetworkInterfacesSummary()
-                        val logs = go2TvHttpServer.getDiagnosticLogs()
                         runOnUiThread {
                             result.success(
                                 mapOf(
                                     "networkInfo" to netInfo,
-                                    "server" to ifaceInfo,
-                                    "logs" to logs,
                                 )
                             )
                         }
