@@ -129,18 +129,19 @@ class CastQueueItem {
     double? durationSec,
     int? selectedSubtitleIndex,
     int? selectedAudioIndex,
+    bool clearSubtitle = false,
   }) {
     return CastQueueItem(
       id: id,
       title: title ?? this.title,
       upstreamUrl: upstreamUrl ?? this.upstreamUrl,
-      subtitleUrl: subtitleUrl ?? this.subtitleUrl,
+      subtitleUrl: clearSubtitle ? null : (subtitleUrl ?? this.subtitleUrl),
       artUrl: artUrl ?? this.artUrl,
       resumePositionSec: resumePositionSec ?? this.resumePositionSec,
       durationSec: durationSec ?? this.durationSec,
       subtitles: subtitles,
       audioTracks: audioTracks,
-      selectedSubtitleIndex: selectedSubtitleIndex ?? this.selectedSubtitleIndex,
+      selectedSubtitleIndex: clearSubtitle ? null : (selectedSubtitleIndex ?? this.selectedSubtitleIndex),
       selectedAudioIndex: selectedAudioIndex ?? this.selectedAudioIndex,
     );
   }

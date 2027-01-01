@@ -448,6 +448,8 @@ class CastWebRelayServer {
 
     _log('[FFMPEG-SUB] failed rc=$rcVal');
     _localSubtitleReady = false;
+    _subtitleWarning =
+        'Subtitle extraction failed (rc=${rcVal ?? "timeout"}). Check /debug/ffmpeg.';
     return false;
   }
 
@@ -535,6 +537,8 @@ class CastWebRelayServer {
 
     _log('[FFMPEG-SUB] PGS failed rc=$rcVal');
     _localSubtitleReady = false;
+    _subtitleWarning =
+        'PGS subtitle extraction failed (rc=${rcVal ?? "timeout"}). Check /debug/ffmpeg.';
     return false;
   }
 
@@ -574,6 +578,13 @@ class CastWebRelayServer {
     _localSubtitleFormat = 'vtt';
     final upstreamBytes = await _fetchUpstreamSubtitleBytes();
     if (upstreamBytes != null && upstreamBytes.isNotEmpty) {
+      final decoded = SubtitleConverter.decodeText(upstreamBytes);
+      final trimmed = decoded.trimLeft();
+      final vtt = trimmed.startsWith('WEBVTT')
+          ? decoded
+          : SubtitleConverter.srtToVtt(decoded);
+      final dir = await _ensureHlsDir();
+      await File('${dir.path}/subtitles.vtt').writeAsBytes(utf8.encode(vtt));
       _localSubtitleReady = true;
       _subtitleWarning = null;
       return;

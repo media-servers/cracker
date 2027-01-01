@@ -76,7 +76,12 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
       notifier.scanDevices();
       final url = _resolvedUpstream;
       if (url != null && url.isNotEmpty) {
-        final streams = ref.read(playBackModel)?.mediaStreams;
+        final activePlayback = ref.read(playBackModel);
+        final targetId = widget.item?.id ?? widget.itemId;
+        final streams = (activePlayback != null &&
+                (targetId == null || activePlayback.item.id == targetId))
+            ? (activePlayback.mediaStreams ?? widget.item?.streamModel)
+            : widget.item?.streamModel;
         final audioTracks = streams?.audioStreams
                 .map((a) => CastTrackOption(index: a.index, label: a.displayTitle, codec: a.codec))
                 .toList() ??
@@ -98,15 +103,23 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                 )
                 .toList() ??
             const <CastTrackOption>[];
+        final defaultAudioIdx = (streams?.defaultAudioStreamIndex != null &&
+                streams!.defaultAudioStreamIndex! >= 0)
+            ? streams.defaultAudioStreamIndex
+            : (audioTracks.isNotEmpty ? audioTracks.first.index : null);
+        final defaultSubIdx = (streams?.defaultSubStreamIndex != null &&
+                streams!.defaultSubStreamIndex! >= 0)
+            ? streams.defaultSubStreamIndex
+            : null;
         notifier.setQueueItem(
           CastQueueItem(
-            id: widget.item?.id ?? widget.itemId ?? url,
+            id: targetId ?? url,
             title: widget.item?.name ?? 'Cracker Stream',
             upstreamUrl: url,
             audioTracks: audioTracks,
             subtitles: subTracks,
-            selectedAudioIndex: streams?.defaultAudioStreamIndex,
-            selectedSubtitleIndex: streams?.defaultSubStreamIndex,
+            selectedAudioIndex: defaultAudioIdx,
+            selectedSubtitleIndex: defaultSubIdx,
           ),
         );
         await notifier.startServer(
@@ -533,6 +546,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                           const SizedBox(height: 10),
                         if (state.currentItem!.subtitles.isNotEmpty)
                           DropdownButtonFormField<int?>(
+                            key: ValueKey(state.currentItem!.selectedSubtitleIndex),
                             initialValue: state.currentItem!.subtitles
                                     .any((s) => s.index == state.currentItem!.selectedSubtitleIndex)
                                 ? state.currentItem!.selectedSubtitleIndex

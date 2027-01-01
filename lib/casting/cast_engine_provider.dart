@@ -1343,6 +1343,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final updated = item.copyWith(
       subtitleUrl: subUrl,
       selectedSubtitleIndex: subIndex >= 0 ? subIndex : null,
+      clearSubtitle: subIndex < 0,
     );
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
