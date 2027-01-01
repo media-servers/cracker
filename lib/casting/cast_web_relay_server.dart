@@ -44,6 +44,16 @@ class CastWebRelayServer {
   String? _subtitleWarning;
   String? _subtitleCodec;
 
+  // FFmpeg diagnostics for /debug/ffmpeg
+  String? _lastFfmpegCmd;
+  int? _lastFfmpegRc;
+  String? _lastFfmpegFailTrace;
+  List<String> _lastFfmpegLogs = const [];
+  String? _lastSubCmd;
+  int? _lastSubRc;
+  String? _lastSubFailTrace;
+  List<String> _lastSubLogs = const [];
+
   static const Set<String> _bitmapSubtitleCodecs = {
     'pgssub',
     'dvdsub',
@@ -194,14 +204,25 @@ class CastWebRelayServer {
     }
   }
 
-  Future<void> _startLocalHls({double startSec = 0}) async {
+  List<String> _tailLines(String? raw, [int maxLines = 30]) {
+    if (raw == null || raw.trim().isEmpty) return const [];
+    final lines = raw
+        .split('\n')
+        .map((l) => l.trimRight())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.length <= maxLines) return lines;
+    return lines.sublist(lines.length - maxLines);
+  }
+
+  Future<void> _startLocalHls({double startSec = 0, bool forceFirstAudio = false}) async {
     await _cancelAndCleanLocalHls();
     final dir = await _ensureHlsDir();
     final auth = stripTokenAndBuildAuth(_upstreamUrl);
     final authHeader = auth.headers['Authorization'];
-    final mapAudio = _selectedAudioIndex >= 0
-        ? '0:$_selectedAudioIndex'
-        : '0:a:0';
+    final mapAudio = (!forceFirstAudio && _selectedAudioIndex >= 0)
+        ? '0:$_selectedAudioIndex?'
+        : '0:a:0?';
     final doBurnIn = _burnInSubtitles && _selectedSubtitleIndex >= 0;
     final subCodecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
     final isBitmapSub = _bitmapSubtitleCodecs.contains(subCodecLower);
@@ -272,18 +293,33 @@ class CastWebRelayServer {
       '${dir.path}/master.m3u8',
     ];
 
+    final maskedCmd = _maskFfmpegArgs(args);
+    _lastFfmpegCmd = maskedCmd;
+    _lastFfmpegRc = null;
+    _lastFfmpegFailTrace = null;
+    _lastFfmpegLogs = const [];
+
     _log(
       '[FFMPEG-RELAY] start audioIdx=$_selectedAudioIndex '
-      'ss=${startSec.toStringAsFixed(2)} cmd=${_maskFfmpegArgs(args)}',
+      'ss=${startSec.toStringAsFixed(2)} cmd=$maskedCmd',
     );
 
+    var sessionFinished = false;
+    int? finishedRc;
     final session = await FFmpegKit.executeWithArgumentsAsync(
       args,
       (completedSession) async {
         final rc = await completedSession.getReturnCode();
+        final rcVal = rc?.getValue();
+        final failTrace = await completedSession.getFailStackTrace();
+        final logs = await completedSession.getAllLogsAsString();
+        _lastFfmpegRc = rcVal;
+        _lastFfmpegFailTrace = failTrace;
+        _lastFfmpegLogs = _tailLines(logs);
+        sessionFinished = true;
+        finishedRc = rcVal;
         _log(
-          '[FFMPEG-RELAY] exit session=${completedSession.getSessionId()} '
-          'rc=${rc?.getValue()}',
+          '[FFMPEG-RELAY] exit session=${completedSession.getSessionId()} rc=$rcVal',
         );
       },
     );
@@ -297,11 +333,24 @@ class CastWebRelayServer {
         try {
           final text = await playlistFile.readAsString();
           if (text.contains('#EXTINF:')) {
-            break;
+            return;
           }
         } catch (_) {}
       }
+      if (sessionFinished) {
+        break;
+      }
       await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+
+    // If explicit audio stream index failed before writing master.m3u8, retry once with 0:a:0?.
+    if (!forceFirstAudio &&
+        _selectedAudioIndex >= 0 &&
+        sessionFinished &&
+        (finishedRc == null || finishedRc != 0) &&
+        !await playlistFile.exists()) {
+      _log('[FFMPEG-RELAY] retrying with 0:a:0? after rc=$finishedRc');
+      await _startLocalHls(startSec: startSec, forceFirstAudio: true);
     }
   }
 
@@ -323,11 +372,16 @@ class CastWebRelayServer {
       '-i',
       auth.cleanUrl,
       '-map',
-      '0:$_selectedSubtitleIndex',
+      '0:$_selectedSubtitleIndex?',
       '-c:s',
       'webvtt',
       outFile.path,
     ];
+
+    _lastSubCmd = _maskFfmpegArgs(args);
+    _lastSubRc = null;
+    _lastSubFailTrace = null;
+    _lastSubLogs = const [];
 
     _log(
       '[FFMPEG-SUB] start subIdx=$_selectedSubtitleIndex '
@@ -339,8 +393,12 @@ class CastWebRelayServer {
       args,
       (completedSession) async {
         final rc = await completedSession.getReturnCode();
+        final rcVal = rc?.getValue();
+        _lastSubRc = rcVal;
+        _lastSubFailTrace = await completedSession.getFailStackTrace();
+        _lastSubLogs = _tailLines(await completedSession.getAllLogsAsString());
         if (!completer.isCompleted) {
-          completer.complete(rc?.getValue());
+          completer.complete(rcVal);
         }
       },
     );
@@ -741,6 +799,11 @@ class CastWebRelayServer {
         return;
       }
 
+      if (path == '/debug/ffmpeg') {
+        await _serveDebugFfmpeg(req);
+        return;
+      }
+
       if (path == '/sync/state' || path == '/state') {
         req.response.headers.contentType = ContentType.json;
         req.response.headers.set('Cache-Control', 'no-store');
@@ -883,6 +946,56 @@ class CastWebRelayServer {
     await req.response.close();
   }
 
+  Future<void> _serveDebugFfmpeg(HttpRequest req) async {
+    final dir = await _ensureHlsDir();
+    final files = <Map<String, dynamic>>[];
+    if (await dir.exists()) {
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.isNotEmpty
+              ? entity.uri.pathSegments.last
+              : entity.path;
+          files.add({
+            'name': name,
+            'bytes': await entity.length(),
+          });
+        }
+      }
+    }
+    var liveLogs = _lastFfmpegLogs;
+    if (liveLogs.isEmpty && _activeAudioSession != null) {
+      liveLogs = _tailLines(await _activeAudioSession!.getAllLogsAsString());
+    }
+    var liveSubLogs = _lastSubLogs;
+    if (liveSubLogs.isEmpty && _activeSubSession != null) {
+      liveSubLogs = _tailLines(await _activeSubSession!.getAllLogsAsString());
+    }
+
+    req.response.statusCode = HttpStatus.ok;
+    req.response.headers.contentType = ContentType.json;
+    req.response.headers.set('Cache-Control', 'no-store');
+    req.response.write(jsonEncode({
+      'useLocalHls': _useLocalHls,
+      'burnInSubtitles': _burnInSubtitles,
+      'selectedAudioIndex': _selectedAudioIndex,
+      'selectedSubtitleIndex': _selectedSubtitleIndex,
+      'subtitleCodec': _subtitleCodec,
+      'subtitleEnabled': _isSubtitleEnabled,
+      'subtitleWarning': _subtitleWarning,
+      'lastCommand': _lastFfmpegCmd,
+      'lastReturnCode': _lastFfmpegRc,
+      'lastFailStackTrace': _lastFfmpegFailTrace,
+      'lastLogs': liveLogs,
+      'lastSubCommand': _lastSubCmd,
+      'lastSubReturnCode': _lastSubRc,
+      'lastSubFailStackTrace': _lastSubFailTrace,
+      'lastSubLogs': liveSubLogs,
+      'hlsDir': dir.path,
+      'hlsDirFiles': files,
+    }));
+    await req.response.close();
+  }
+
   Future<void> _serveLocalHls(HttpRequest req) async {
     final name = req.uri.path.substring('/local-hls/'.length);
     if (!RegExp(r'^[a-zA-Z0-9._-]+$').hasMatch(name)) {
@@ -892,6 +1005,12 @@ class CastWebRelayServer {
     }
     final dir = await _ensureHlsDir();
     final file = File('${dir.path}/$name');
+    if (name == 'master.m3u8' && !await file.exists() && _activeAudioSession != null) {
+      for (var i = 0; i < 20; i++) {
+        if (await file.exists()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
     if (!await file.exists()) {
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
