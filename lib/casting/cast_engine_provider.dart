@@ -808,9 +808,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       final audioCodec = _inferAudioCodec(selectedAudio);
       final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
       final subIdx = currentItem?.selectedSubtitleIndex ?? -1;
-      final useLocalHls = audioCount > 1 ||
-          !isBrowserSafeAudio ||
-          (state.settings.burnInSubtitles && subIdx >= 0);
+      final useLocalHls = audioCount > 1 || !isBrowserSafeAudio;
 
       await _relayServer.startOrUpdate(
         upstreamUrl: effectiveUpstream,
@@ -826,7 +824,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         subtitleIndex: subIdx,
         startPositionSec: currentItem?.resumePositionSec ?? 0,
         useLocalHls: useLocalHls,
-        burnInSubtitles: state.settings.burnInSubtitles,
         audioCount: audioCount,
         detectedAudioCodec: audioCodec,
         targetDeviceIp: state.selectedDevice?.host,
@@ -1269,9 +1266,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     if (track == null) return false;
     if (track.isBitmap) return true;
     final c = track.codec?.trim().toLowerCase() ?? '';
-    return c == 'pgssub' ||
-        c == 'dvdsub' ||
-        c == 'hdmv_pgs_subtitle' ||
+    return c == 'dvdsub' ||
         c == 'dvb_subtitle' ||
         c == 'vobsub';
   }
@@ -1337,43 +1332,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         .toString();
   }
 
-  Future<void> setBurnInSubtitles(bool enabled) async {
-    updateSettings((s) => s.copyWith(burnInSubtitles: enabled));
-    final item = state.currentItem;
-    if (!state.isRunning || item == null) return;
-    final subIdx = item.selectedSubtitleIndex ?? -1;
-    if (subIdx < 0) return;
-    final selectedAudio = item.audioTracks
-            .where((t) => t.index == item.selectedAudioIndex)
-            .firstOrNull ??
-        item.audioTracks.firstOrNull;
-    final audioCodec = _inferAudioCodec(selectedAudio);
-    final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
-    final useLocalHls =
-        item.audioTracks.length > 1 || !isBrowserSafeAudio || enabled;
-
-    await _relayServer.updateTracks(
-      burnInSubtitles: enabled,
-      useLocalHls: useLocalHls,
-      startPositionSec: state.positionSec,
-      audioCount: item.audioTracks.length,
-      detectedAudioCodec: audioCodec,
-    );
-    state = state.copyWith(
-      subtitleVttUrl: (state.browserUrl != null && !enabled && _relayServer.subtitleWarning == null)
-          ? '${state.browserUrl}/subtitles.vtt'
-          : null,
-      subtitleWarning: _relayServer.subtitleWarning,
-      clearSubtitleWarning: _relayServer.subtitleWarning == null,
-    );
-  }
-
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
     final subIndex = track?.index ?? -1;
     final isBitmap = _isBitmapSubtitle(track);
-    final subUrl = (subIndex >= 0 && (!isBitmap || state.settings.burnInSubtitles))
+    final subUrl = (subIndex >= 0 && !isBitmap)
         ? _resolveSubtitleUpstreamUrl(item.upstreamUrl, track, null)
         : null;
     final updated = item.copyWith(
@@ -1394,14 +1358,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       subtitleCodec: track?.codec,
       upstreamUrl: updated.upstreamUrl,
       startPositionSec: state.positionSec,
-      burnInSubtitles: state.settings.burnInSubtitles,
       audioCount: updated.audioTracks.length,
       detectedAudioCodec: _inferAudioCodec(selectedAudio),
     );
     state = state.copyWith(
       subtitleVttUrl: (state.browserUrl != null &&
               subIndex >= 0 &&
-              !state.settings.burnInSubtitles &&
               _relayServer.subtitleWarning == null)
           ? '${state.browserUrl}/subtitles.vtt'
           : null,
@@ -1454,7 +1416,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       browserMediaUrl: browserUrl,
       startPositionSec: savedPos,
       useLocalHls: true,
-      burnInSubtitles: state.settings.burnInSubtitles,
       audioCount: item.audioTracks.length,
       detectedAudioCodec: _inferAudioCodec(track),
     );
@@ -1557,9 +1518,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     } else if (mode == CastTranscodeMode.transcodeH264) {
       qp['VideoCodec'] = 'h264';
       qp['AudioCodec'] = 'aac';
-      if (state.settings.burnInSubtitles) {
-        qp['SubtitleMethod'] = 'Encode';
-      }
     }
     return uri.replace(queryParameters: qp).toString();
   }

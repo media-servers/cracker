@@ -90,9 +90,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                     codec: s.codec,
                     isExternal: s.isExternal,
                     isBitmap: const {
-                      'pgssub',
                       'dvdsub',
-                      'hdmv_pgs_subtitle',
                       'dvb_subtitle',
                       'vobsub',
                     }.contains(s.codec.toLowerCase()),
@@ -575,7 +573,7 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                             true) ...[
                           const SizedBox(height: 8),
                           Text(
-                            'Image subtitles (PGS/VobSub) are supported directly on native receivers like Kodi and cannot be rendered in the browser overlay.',
+                            'Image subtitles (DVD/VobSub) are supported directly on native receivers like Kodi and cannot be rendered in the browser.',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.tertiary,
                             ),
@@ -726,14 +724,6 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                     title: const Text('Auto-Retry with Transcode'),
                     value: state.settings.autoRetryTranscode,
                     onChanged: (v) => notifier.updateSettings((s) => s.copyWith(autoRetryTranscode: v)),
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Burn in subtitles (high phone CPU)'),
-                    subtitle: const Text('Use only for bitmap (PGS/DVD) subtitles in browsers.'),
-                    value: state.settings.burnInSubtitles,
-                    onChanged: (v) => notifier.setBurnInSubtitles(v),
                   ),
                   const SizedBox(height: 6),
                   Row(

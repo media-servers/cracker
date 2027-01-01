@@ -39,8 +39,8 @@ class CastWebRelayServer {
   FFmpegSession? _activeAudioSession;
   FFmpegSession? _activeSubSession;
   bool _useLocalHls = false;
-  bool _burnInSubtitles = false;
   bool _localSubtitleReady = false;
+  String _localSubtitleFormat = 'vtt';
   String? _subtitleWarning;
   String? _subtitleCodec;
 
@@ -54,10 +54,13 @@ class CastWebRelayServer {
   String? _lastSubFailTrace;
   List<String> _lastSubLogs = const [];
 
-  static const Set<String> _bitmapSubtitleCodecs = {
+  static const Set<String> _pgsSubtitleCodecs = {
     'pgssub',
-    'dvdsub',
     'hdmv_pgs_subtitle',
+  };
+
+  static const Set<String> _unsupportedBitmapSubtitleCodecs = {
+    'dvdsub',
     'vobsub',
     'dvb_subtitle',
   };
@@ -171,7 +174,10 @@ class CastWebRelayServer {
     if (dir != null && await dir.exists()) {
       await for (final entity in dir.list()) {
         if (entity is File &&
-            (entity.path.endsWith('.ts') || entity.path.endsWith('.m3u8'))) {
+            (entity.path.endsWith('.ts') ||
+                entity.path.endsWith('.m3u8') ||
+                entity.path.endsWith('.vtt') ||
+                entity.path.endsWith('.sup'))) {
           try {
             await entity.delete();
           } catch (_) {}
@@ -192,14 +198,17 @@ class CastWebRelayServer {
       }
     }
     _localSubtitleReady = false;
+    _localSubtitleFormat = 'vtt';
     _subtitleWarning = null;
     final dir = _hlsDir;
     if (dir != null) {
-      final subFile = File('${dir.path}/subtitles.vtt');
-      if (await subFile.exists()) {
-        try {
-          await subFile.delete();
-        } catch (_) {}
+      for (final name in const ['subtitles.vtt', 'subtitles.sup']) {
+        final subFile = File('${dir.path}/$name');
+        if (await subFile.exists()) {
+          try {
+            await subFile.delete();
+          } catch (_) {}
+        }
       }
     }
   }
@@ -223,63 +232,26 @@ class CastWebRelayServer {
     final mapAudio = (!forceFirstAudio && _selectedAudioIndex >= 0)
         ? '0:$_selectedAudioIndex?'
         : '0:a:0?';
-    final doBurnIn = _burnInSubtitles && _selectedSubtitleIndex >= 0;
-    final subCodecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
-    final isBitmapSub = _bitmapSubtitleCodecs.contains(subCodecLower);
-    final localSubFile = File('${dir.path}/subtitles.vtt');
-    final canBurnTextSub = doBurnIn && !isBitmapSub && await localSubFile.exists();
 
     final args = <String>[
       '-y',
       if (authHeader != null) ...['-headers', '$authHeader\r\n'],
-      if (startSec > 1) ...['-ss', startSec.toStringAsFixed(2)],
+      if (startSec > 1) ...['-ss', startSec.toStringAsFixed(1)],
       '-i',
       auth.cleanUrl,
-      if (doBurnIn && isBitmapSub) ...[
-        '-filter_complex',
-        '[0:v:0][0:$_selectedSubtitleIndex]overlay[v]',
-        '-map',
-        '[v]',
-        '-map',
-        mapAudio,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'ultrafast',
-        '-crf',
-        '23',
-        '-pix_fmt',
-        'yuv420p',
-      ] else if (canBurnTextSub) ...[
-        '-vf',
-        "subtitles='${localSubFile.path.replaceAll("'", "\\'")}'",
-        '-map',
-        '0:v:0',
-        '-map',
-        mapAudio,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'ultrafast',
-        '-crf',
-        '23',
-        '-pix_fmt',
-        'yuv420p',
-      ] else ...[
-        '-map',
-        '0:v:0',
-        '-map',
-        mapAudio,
-        '-c:v',
-        'copy',
-        '-sn',
-      ],
+      '-map',
+      '0:v:0',
+      '-map',
+      mapAudio,
+      '-c:v',
+      'copy',
       '-c:a',
       'aac',
       '-ac',
       '2',
       '-b:a',
       '192k',
+      '-sn',
       '-f',
       'hls',
       '-hls_time',
@@ -428,43 +400,100 @@ class CastWebRelayServer {
     return false;
   }
 
+  Future<bool> _extractLocalPgsSubtitle() async {
+    if (_selectedSubtitleIndex < 0) return false;
+    final dir = await _ensureHlsDir();
+    final outFile = File('${dir.path}/subtitles.sup');
+    if (await outFile.exists()) {
+      try {
+        await outFile.delete();
+      } catch (_) {}
+    }
+
+    final auth = stripTokenAndBuildAuth(_upstreamUrl);
+    final authHeader = auth.headers['Authorization'];
+    final subArgs = <String>[
+      '-y',
+      if (authHeader != null) ...['-headers', '$authHeader\r\n'],
+      '-i',
+      auth.cleanUrl,
+      '-map',
+      '0:$_selectedSubtitleIndex?',
+      '-c:s',
+      'copy',
+      outFile.path,
+    ];
+
+    _lastSubCmd = _maskFfmpegArgs(subArgs);
+    _lastSubRc = null;
+    _lastSubFailTrace = null;
+    _lastSubLogs = const [];
+
+    _log(
+      '[FFMPEG-SUB] start PGS subIdx=$_selectedSubtitleIndex '
+      'codec=${_subtitleCodec ?? "pgssub"} out=${outFile.path}',
+    );
+
+    final completer = Completer<int?>();
+    final session = await FFmpegKit.executeWithArgumentsAsync(
+      subArgs,
+      (completedSession) async {
+        final rc = await completedSession.getReturnCode();
+        final rcVal = rc?.getValue();
+        _lastSubRc = rcVal;
+        _lastSubFailTrace = await completedSession.getFailStackTrace();
+        _lastSubLogs = _tailLines(await completedSession.getAllLogsAsString(), 15);
+        if (!completer.isCompleted) {
+          completer.complete(rcVal);
+        }
+      },
+    );
+    _activeSubSession = session;
+
+    final rcVal = await completer.future.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () => null,
+    );
+    if (_activeSubSession == session) {
+      _activeSubSession = null;
+    }
+
+    if (rcVal != null && ReturnCode.isSuccess(ReturnCode(rcVal)) && await outFile.exists()) {
+      final len = await outFile.length();
+      if (len > 0) {
+        _localSubtitleFormat = 'pgs';
+        _localSubtitleReady = true;
+        _subtitleWarning = null;
+        _log('[FFMPEG-SUB] PGS ready bytes=$len');
+        return true;
+      }
+    }
+
+    _log('[FFMPEG-SUB] PGS failed rc=$rcVal');
+    _localSubtitleReady = false;
+    return false;
+  }
+
   Future<void> _prepareSubtitleState() async {
     await _cancelAndCleanSubtitles();
     if (_selectedSubtitleIndex < 0) return;
 
     final codecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
-    final isBitmap = _bitmapSubtitleCodecs.contains(codecLower);
-
-    if (_burnInSubtitles) {
-      if (!isBitmap) {
-        final dir = await _ensureHlsDir();
-        final outFile = File('${dir.path}/subtitles.vtt');
-        final upstreamBytes = await _fetchUpstreamSubtitleBytes();
-        if (upstreamBytes != null && upstreamBytes.isNotEmpty) {
-          final decoded = SubtitleConverter.decodeText(upstreamBytes);
-          final trimmed = decoded.trimLeft();
-          final vtt = trimmed.startsWith('WEBVTT')
-              ? decoded
-              : SubtitleConverter.srtToVtt(decoded);
-          await outFile.writeAsBytes(utf8.encode(vtt));
-        } else {
-          await _extractLocalSubtitle();
-        }
-      }
-      // Keep subtitleEnabled = false during burn-in so browser doesn't draw duplicate overlay.
-      _localSubtitleReady = false;
-      _subtitleWarning = null;
+    if (_pgsSubtitleCodecs.contains(codecLower)) {
+      await _extractLocalPgsSubtitle();
       return;
     }
 
-    if (isBitmap) {
+    if (_unsupportedBitmapSubtitleCodecs.contains(codecLower)) {
       _localSubtitleReady = false;
+      _localSubtitleFormat = 'vtt';
       _subtitleWarning =
-          'Bitmap subtitles ($codecLower) are not supported in browser casting. Enable "Burn in subtitles" to render them.';
-      _log('[FFMPEG-SUB] skipped bitmap codec=$codecLower');
+          'Bitmap subtitles ($codecLower) are not supported in browser casting.';
+      _log('[FFMPEG-SUB] skipped unsupported bitmap codec=$codecLower');
       return;
     }
 
+    _localSubtitleFormat = 'vtt';
     final upstreamBytes = await _fetchUpstreamSubtitleBytes();
     if (upstreamBytes != null && upstreamBytes.isNotEmpty) {
       _localSubtitleReady = true;
@@ -476,7 +505,6 @@ class CastWebRelayServer {
   }
 
   bool get _isSubtitleEnabled =>
-      !_burnInSubtitles &&
       _selectedSubtitleIndex >= 0 &&
       _subtitleWarning == null &&
       ((_subtitleUpstreamUrl?.isNotEmpty ?? false) || _localSubtitleReady);
@@ -495,7 +523,6 @@ class CastWebRelayServer {
     int subtitleIndex = -1,
     double startPositionSec = 0,
     bool useLocalHls = false,
-    bool burnInSubtitles = false,
     int audioCount = 0,
     String? detectedAudioCodec,
     String? targetDeviceIp,
@@ -528,11 +555,10 @@ class CastWebRelayServer {
     _totalDurationSec = totalDurationSec;
     _selectedAudioIndex = audioIndex;
     _selectedSubtitleIndex = subtitleIndex;
-    _burnInSubtitles = burnInSubtitles;
-    _useLocalHls = useLocalHls || (_burnInSubtitles && _selectedSubtitleIndex >= 0);
+    _useLocalHls = useLocalHls;
 
     _log(
-      '[CAST-MODE] useLocalHls=$_useLocalHls burnInSubs=$_burnInSubtitles '
+      '[CAST-MODE] useLocalHls=$_useLocalHls '
       'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
       'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
     );
@@ -604,26 +630,14 @@ class CastWebRelayServer {
     double? totalDurationSec,
     double startPositionSec = 0,
     bool? useLocalHls,
-    bool? burnInSubtitles,
     int audioCount = 0,
     String? detectedAudioCodec,
   }) async {
     var mediaChanged = false;
     var subChanged = false;
 
-    if (burnInSubtitles != null && burnInSubtitles != _burnInSubtitles) {
-      _burnInSubtitles = burnInSubtitles;
-      if (_selectedSubtitleIndex >= 0) {
-        mediaChanged = true;
-      }
-      subChanged = true;
-    }
     if (useLocalHls != null && useLocalHls != _useLocalHls) {
       _useLocalHls = useLocalHls;
-      mediaChanged = true;
-    }
-    if (_burnInSubtitles && _selectedSubtitleIndex >= 0 && !_useLocalHls) {
-      _useLocalHls = true;
       mediaChanged = true;
     }
     if (audioIndex != null && audioIndex != _selectedAudioIndex) {
@@ -648,10 +662,6 @@ class CastWebRelayServer {
     if (subtitleIndex != null && subtitleIndex != _selectedSubtitleIndex) {
       _selectedSubtitleIndex = subtitleIndex;
       subChanged = true;
-      if (_burnInSubtitles) {
-        mediaChanged = true;
-        if (_selectedSubtitleIndex >= 0) _useLocalHls = true;
-      }
     }
     if (subtitleCodec != _subtitleCodec) {
       _subtitleCodec = subtitleCodec;
@@ -663,7 +673,7 @@ class CastWebRelayServer {
     }
     if (subChanged || mediaChanged) {
       _log(
-        '[CAST-MODE] useLocalHls=$_useLocalHls burnInSubs=$_burnInSubtitles '
+        '[CAST-MODE] useLocalHls=$_useLocalHls '
         'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
         'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
       );
@@ -689,12 +699,15 @@ class CastWebRelayServer {
         'mediaUrl': _browserMediaPath(),
         'resumeSec': _useLocalHls ? 0 : null,
         'subtitleUrl': _isSubtitleEnabled
-            ? '/subtitles.vtt?v=$_subtitleVersion'
+            ? (_localSubtitleFormat == 'pgs'
+                ? '/subtitles.sup?v=$_subtitleVersion'
+                : '/subtitles.vtt?v=$_subtitleVersion')
             : '',
       });
     } else if (subChanged) {
       _sendWsCommand('reloadSubtitles', extra: {
         'subtitleEnabled': _isSubtitleEnabled,
+        'subtitleFormat': _localSubtitleFormat,
         'subtitleVersion': _subtitleVersion,
       });
     }
@@ -799,6 +812,11 @@ class CastWebRelayServer {
         return;
       }
 
+      if (path == '/subtitles.sup') {
+        await _servePgsSubtitles(req);
+        return;
+      }
+
       if (path == '/debug/ffmpeg') {
         await _serveDebugFfmpeg(req);
         return;
@@ -814,6 +832,7 @@ class CastWebRelayServer {
           'mediaVersion': _mediaVersion,
           'subtitleVersion': _subtitleVersion,
           'subtitleEnabled': _isSubtitleEnabled,
+          'subtitleFormat': _localSubtitleFormat,
           'subtitleWarning': _subtitleWarning,
           'mediaUrl': _browserMediaPath(),
         }));
@@ -976,10 +995,10 @@ class CastWebRelayServer {
     req.response.headers.set('Cache-Control', 'no-store');
     req.response.write(jsonEncode({
       'useLocalHls': _useLocalHls,
-      'burnInSubtitles': _burnInSubtitles,
       'selectedAudioIndex': _selectedAudioIndex,
       'selectedSubtitleIndex': _selectedSubtitleIndex,
       'subtitleCodec': _subtitleCodec,
+      'subtitleFormat': _localSubtitleFormat,
       'subtitleEnabled': _isSubtitleEnabled,
       'subtitleWarning': _subtitleWarning,
       'lastCommand': _lastFfmpegCmd,
@@ -993,6 +1012,30 @@ class CastWebRelayServer {
       'hlsDir': dir.path,
       'hlsDirFiles': files,
     }));
+    await req.response.close();
+  }
+
+  Future<void> _servePgsSubtitles(HttpRequest req) async {
+    final dir = await _ensureHlsDir();
+    final file = File('${dir.path}/subtitles.sup');
+    if (_selectedSubtitleIndex < 0 || !await file.exists()) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+    final len = await file.length();
+    if (len == 0) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+    req.response.statusCode = HttpStatus.ok;
+    req.response.headers.contentType = ContentType.binary;
+    req.response.headers.set('Cache-Control', 'no-store');
+    req.response.headers.set('Content-Length', len.toString());
+    if (req.method != 'HEAD') {
+      await req.response.addStream(file.openRead());
+    }
     await req.response.close();
   }
 
@@ -1211,6 +1254,7 @@ class CastWebRelayServer {
 <link rel="icon" href="/favicon.png">
 <title>$safeTitle — $safeHost.local</title>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/libpgs@0.3.2/dist/libpgs.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}
@@ -1260,7 +1304,28 @@ window.BROWSER_MEDIA_URL='$safeMedia';
 (function(){
   const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),ppBtn=document.getElementById('pp');
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,hls=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=$_subtitleVersion,subEnabled=$initialSubEnabled,vttCues=[];
+  let ws=null,rt=null,hls=null,pgsRenderer=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=$_subtitleVersion,subEnabled=$initialSubEnabled,subFormat='$_localSubtitleFormat',vttCues=[];
+  function destroyPgs(){
+    if(pgsRenderer){
+      try{pgsRenderer.dispose();}catch(e){}
+      pgsRenderer=null;
+    }
+  }
+  function loadPgsSubtitles(ver){
+    destroyPgs();
+    vttCues=[];
+    renderSubOverlay();
+    const videoEl=document.getElementById('v');
+    if(!window.libpgs||!window.libpgs.PgsRenderer){
+      console.warn('[SUB-UI] libpgs not loaded');
+      return;
+    }
+    pgsRenderer=new window.libpgs.PgsRenderer({
+      video:videoEl,
+      subUrl:'/subtitles.sup?v='+ver,
+    });
+    console.log('[SUB-UI] libpgs attached /subtitles.sup?v='+ver);
+  }
   function fmtTime(sec){
     if(!Number.isFinite(sec)||sec<0)sec=0;
     const tot=Math.floor(sec),h=Math.floor(tot/3600),m=Math.floor((tot%3600)/60),sc=tot%60;
@@ -1394,6 +1459,23 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     if(isApplyingRemoteSync)return;
     fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:absPos()})}).catch(function(){});
   }
+  function applySubtitleState(enabled,fmt,ver){
+    subEnabled=!!enabled;
+    subFormat=fmt||'vtt';
+    lastSubVer=ver||lastSubVer;
+    if(!subEnabled){
+      destroyPgs();
+      vttCues=[];
+      renderSubOverlay();
+      return;
+    }
+    if(subFormat==='pgs'){
+      loadPgsSubtitles(lastSubVer);
+    }else{
+      destroyPgs();
+      fetchSubtitles(lastSubVer);
+    }
+  }
   function pollSyncState(){
     fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.json();}).then(function(st){
       if(st.mediaVersion&&st.mediaVersion!==lastMediaVer){
@@ -1401,10 +1483,9 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         const resume=absPos(),wasPlaying=!v.paused;
         attachMedia(st.mediaUrl||window.BROWSER_MEDIA_URL,resume,wasPlaying);
       }
-      if(typeof st.subtitleEnabled==='boolean'&&(st.subtitleEnabled!==subEnabled||st.subtitleVersion!==lastSubVer)){
-        subEnabled=st.subtitleEnabled;
-        lastSubVer=st.subtitleVersion||lastSubVer;
-        fetchSubtitles(lastSubVer);
+      const nextFmt=st.subtitleFormat||'vtt';
+      if(typeof st.subtitleEnabled==='boolean'&&(st.subtitleEnabled!==subEnabled||st.subtitleVersion!==lastSubVer||nextFmt!==subFormat)){
+        applySubtitleState(st.subtitleEnabled,nextFmt,st.subtitleVersion);
       }
     }).catch(function(){});
   }
@@ -1421,9 +1502,9 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         else if(m.cmd==='seek'&&typeof m.value==='number')v.currentTime=m.value;
         else if(m.cmd==='volume'&&typeof m.value==='number')v.volume=Math.min(1,Math.max(0,m.value));
         else if(m.cmd==='mute')v.muted=!!m.value;
-        else if(m.cmd==='stop'){v.pause();v.removeAttribute('src');v.load();}
+        else if(m.cmd==='stop'){destroyPgs();v.pause();v.removeAttribute('src');v.load();}
         else if(m.cmd==='reloadMedia'){const r=(typeof m.resumeSec==='number')?m.resumeSec:absPos();attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,r,!v.paused);}
-        else if(m.cmd==='reloadSubtitles'){subEnabled=!!m.subtitleEnabled;lastSubVer=m.subtitleVersion||lastSubVer;fetchSubtitles(lastSubVer);}
+        else if(m.cmd==='reloadSubtitles'){applySubtitleState(m.subtitleEnabled,m.subtitleFormat,m.subtitleVersion);}
       }catch(_){}
     };
   }
@@ -1435,7 +1516,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   v.addEventListener('seeked',function(){sendState();postSyncAction('seek');});
   f.addEventListener('click',function(){if(!document.fullscreenElement)document.getElementById('wrap').requestFullscreen().catch(function(){});else document.exitFullscreen().catch(function(){});});
   attachMedia(window.BROWSER_MEDIA_URL,0,true);
-  fetchSubtitles(lastSubVer);
+  applySubtitleState(subEnabled,subFormat,lastSubVer);
   updateTimeline();
   connectWs();
   setInterval(sendState,1500);

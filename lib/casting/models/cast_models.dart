@@ -152,7 +152,6 @@ class CastSettings {
     this.tailscalePeerCasting = false,
     this.gaplessPlayback = true,
     this.autoRetryTranscode = true,
-    this.burnInSubtitles = false,
     this.airPlayEnabled = true,
     this.transcodeMode = CastTranscodeMode.auto,
     this.loopQueue = false,
@@ -164,7 +163,6 @@ class CastSettings {
   final bool tailscalePeerCasting;
   final bool gaplessPlayback;
   final bool autoRetryTranscode;
-  final bool burnInSubtitles;
   final bool airPlayEnabled;
   final CastTranscodeMode transcodeMode;
   final bool loopQueue;
@@ -176,7 +174,6 @@ class CastSettings {
     bool? tailscalePeerCasting,
     bool? gaplessPlayback,
     bool? autoRetryTranscode,
-    bool? burnInSubtitles,
     bool? airPlayEnabled,
     CastTranscodeMode? transcodeMode,
     bool? loopQueue,
@@ -188,7 +185,6 @@ class CastSettings {
       tailscalePeerCasting: tailscalePeerCasting ?? this.tailscalePeerCasting,
       gaplessPlayback: gaplessPlayback ?? this.gaplessPlayback,
       autoRetryTranscode: autoRetryTranscode ?? this.autoRetryTranscode,
-      burnInSubtitles: burnInSubtitles ?? this.burnInSubtitles,
       airPlayEnabled: airPlayEnabled ?? this.airPlayEnabled,
       transcodeMode: transcodeMode ?? this.transcodeMode,
       loopQueue: loopQueue ?? this.loopQueue,
