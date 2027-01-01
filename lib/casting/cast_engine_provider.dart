@@ -1385,6 +1385,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   Future<void> selectAudioTrack(CastTrackOption track) async {
     final item = state.currentItem;
     if (item == null) return;
+    if (track.index == item.selectedAudioIndex && _relayServer.isRunning) {
+      return;
+    }
     final savedPos = state.positionSec;
     final directUrl = _buildDirectUpstreamUrl(item.upstreamUrl, audioIndex: track.index);
     final browserUrl = _buildBrowserHlsOrMp4Url(
@@ -1574,6 +1577,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final qp = Map<String, String>.from(uri.queryParameters);
     qp.removeWhere(
       (k, _) => const {
+        'static',
         'subtitlestreamindex',
         'subtitlemethod',
         'audiocodec',
