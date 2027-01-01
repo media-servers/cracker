@@ -53,6 +53,7 @@ class CastEngineState {
     this.torrentState = const TorrentStreamState(),
     this.rtmpIngestUrl,
     this.diagnosticsSummary,
+    this.subtitleWarning,
   });
 
   final bool isRunning;
@@ -88,6 +89,7 @@ class CastEngineState {
   final TorrentStreamState torrentState;
   final String? rtmpIngestUrl;
   final String? diagnosticsSummary;
+  final String? subtitleWarning;
 
   CastQueueItem? get currentItem =>
       (currentQueueIndex >= 0 && currentQueueIndex < queue.length) ? queue[currentQueueIndex] : null;
@@ -130,6 +132,8 @@ class CastEngineState {
     TorrentStreamState? torrentState,
     String? rtmpIngestUrl,
     String? diagnosticsSummary,
+    String? subtitleWarning,
+    bool clearSubtitleWarning = false,
   }) {
     return CastEngineState(
       isRunning: isRunning ?? this.isRunning,
@@ -165,6 +169,7 @@ class CastEngineState {
       torrentState: torrentState ?? this.torrentState,
       rtmpIngestUrl: rtmpIngestUrl ?? this.rtmpIngestUrl,
       diagnosticsSummary: diagnosticsSummary ?? this.diagnosticsSummary,
+      subtitleWarning: clearSubtitleWarning ? null : (subtitleWarning ?? this.subtitleWarning),
     );
   }
 }
@@ -799,18 +804,25 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
 
       final branding = ref.read(brandingProvider);
       final totalDur = _fallbackDurationSec > 0 ? _fallbackDurationSec : state.durationSec;
+      final audioCount = currentItem?.audioTracks.length ?? 0;
+      final audioCodec = _inferAudioCodec(selectedAudio);
+      final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
+      final useLocalHls = audioCount > 1 || (audioCodec.isNotEmpty && !isBrowserSafeAudio);
 
       await _relayServer.startOrUpdate(
         upstreamUrl: effectiveUpstream,
         browserMediaUrl: browserMediaUrl,
         title: _activeTitle,
         subtitleUpstreamUrl: effectiveSubUrl,
+        subtitleCodec: selectedSub?.codec,
         artUpstreamUrl: artUpstreamUrl,
         mdnsHostLabel: branding.relayHostname,
         customLogoPath: branding.customLogoPath,
         totalDurationSec: totalDur,
         audioIndex: currentItem?.selectedAudioIndex ?? -1,
         subtitleIndex: currentItem?.selectedSubtitleIndex ?? -1,
+        startPositionSec: currentItem?.resumePositionSec ?? 0,
+        useLocalHls: useLocalHls,
         targetDeviceIp: state.selectedDevice?.host,
       );
 
@@ -835,7 +847,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           ? 'http://$mdnsName.local$portSuffix'
           : null;
       final mediaUrl = _relayServer.proxiedDirectUrl ?? '$browserUrl/media/stream.mp4';
-      final vttUrl = effectiveSubUrl != null ? '$browserUrl/subtitles.vtt' : null;
+      final vttUrl = (effectiveSubUrl != null || (currentItem?.selectedSubtitleIndex ?? -1) >= 0)
+          ? '$browserUrl/subtitles.vtt'
+          : null;
 
       state = state.copyWith(
         isRunning: true,
@@ -847,11 +861,13 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         browserCode: _relayServer.browserCode,
         mdnsUrl: mdnsUrl,
         tailscaleUrl: tailscaleUrl,
-        contentType: browserMediaUrl.toLowerCase().contains('.m3u8')
+        contentType: (useLocalHls || browserMediaUrl.toLowerCase().contains('.m3u8'))
             ? 'application/x-mpegURL'
             : 'video/mp4',
         boundIp: lanIp,
         boundPort: boundPort,
+        subtitleWarning: _relayServer.subtitleWarning,
+        clearSubtitleWarning: _relayServer.subtitleWarning == null,
       );
       if (state.casting) {
         unawaited(_startForegroundService(title: _activeTitle, isPlaying: state.playerState != 'PAUSED'));
@@ -1330,17 +1346,20 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
     state = state.copyWith(queue: nextQueue);
-    _relayServer.updateTracks(
+    await _relayServer.updateTracks(
       audioIndex: updated.selectedAudioIndex,
       subtitleIndex: subIndex,
       subtitleUrl: subUrl,
+      subtitleCodec: track?.codec,
       upstreamUrl: updated.upstreamUrl,
     );
-    if (state.browserUrl != null) {
-      state = state.copyWith(
-        subtitleVttUrl: subUrl != null ? '${state.browserUrl}/subtitles.vtt' : null,
-      );
-    }
+    state = state.copyWith(
+      subtitleVttUrl: (state.browserUrl != null && subIndex >= 0 && _relayServer.subtitleWarning == null)
+          ? '${state.browserUrl}/subtitles.vtt'
+          : null,
+      subtitleWarning: _relayServer.subtitleWarning,
+      clearSubtitleWarning: _relayServer.subtitleWarning == null,
+    );
     if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
       await castToDevice(
         state.selectedDevice!,
@@ -1378,12 +1397,15 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
-    _relayServer.updateTracks(
+    await _relayServer.updateTracks(
       audioIndex: track.index,
       subtitleIndex: item.selectedSubtitleIndex ?? -1,
       subtitleUrl: subUrl,
+      subtitleCodec: selectedSub?.codec,
       upstreamUrl: directUrl,
       browserMediaUrl: browserUrl,
+      startPositionSec: savedPos,
+      useLocalHls: true,
     );
     if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
       await castToDevice(

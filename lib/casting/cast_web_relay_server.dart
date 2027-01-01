@@ -4,21 +4,15 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:dart_cast/dart_cast.dart';
+import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_session.dart';
+import 'package:ffmpeg_kit_flutter_new_https/return_code.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Pure-Dart casting relay server powered by `dart_cast`'s [MediaProxy] and
-/// [SubtitleConverter].
-///
-/// - Binds the browser-facing server to `0.0.0.0:<port>` (tries 80, then
-///   3500–4499, then ephemeral) so LAN, Hotspot, Tailscale, and `.local`
-///   clients can all connect.
-/// - Uses [MediaProxy] for upstream Ferrofin/Jellyfin requests with
-///   `Authorization: MediaBrowser Token="..."` (stripping legacy `api_key` /
-///   `ApiKey` query parameters and never sending `X-Emby-Token`).
-/// - Rewrites `.m3u8` playlists through `/media/...` on the same origin for
-///   browser clients and exposes direct [MediaProxy] URLs for Chromecast/AirPlay/DLNA.
-/// - Converts SRT subtitles to WebVTT via [SubtitleConverter.srtToVtt] on
-///   `/subtitles.vtt` with `400`/`404` fallback from `Stream.vtt` to `Stream.srt`.
+/// [SubtitleConverter], with on-device FFmpeg HLS audio transcoding and
+/// embedded subtitle extraction via `ffmpeg_kit_flutter_new_https`.
 class CastWebRelayServer {
   final MediaProxy _mediaProxy = MediaProxy();
   HttpServer? _webServer;
@@ -40,6 +34,23 @@ class CastWebRelayServer {
   int _selectedSubtitleIndex = -1;
   double _totalDurationSec = 0;
 
+  // On-device FFmpeg HLS + subtitle state
+  Directory? _hlsDir;
+  FFmpegSession? _activeAudioSession;
+  FFmpegSession? _activeSubSession;
+  bool _useLocalHls = false;
+  bool _localSubtitleReady = false;
+  String? _subtitleWarning;
+  String? _subtitleCodec;
+
+  static const Set<String> _bitmapSubtitleCodecs = {
+    'pgssub',
+    'dvdsub',
+    'hdmv_pgs_subtitle',
+    'vobsub',
+    'dvb_subtitle',
+  };
+
   // Cached MediaProxy URLs for current media
   String? _proxiedDirectUrl;
   String? _proxiedBrowserUrl;
@@ -59,6 +70,7 @@ class CastWebRelayServer {
   String get browserCode => _browserCode;
   String? get proxiedDirectUrl => _proxiedDirectUrl;
   String? get proxiedBrowserUrl => _proxiedBrowserUrl;
+  String? get subtitleWarning => _subtitleWarning;
   List<String> get diagnosticLogs => List.unmodifiable(_diagnosticLogs);
 
   static final _random = Random.secure();
@@ -103,17 +115,265 @@ class CastWebRelayServer {
     return (cleanUrl: cleanStr, headers: headers);
   }
 
+  Future<Directory> _ensureHlsDir() async {
+    if (_hlsDir != null) {
+      if (!await _hlsDir!.exists()) {
+        await _hlsDir!.create(recursive: true);
+      }
+      return _hlsDir!;
+    }
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory('${tmp.path}/cracker_cast_hls');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    _hlsDir = dir;
+    return dir;
+  }
+
+  String _maskFfmpegArgs(List<String> args) {
+    return args
+        .map((a) {
+          if (a.contains('MediaBrowser Token=')) {
+            return a.replaceAll(
+              RegExp(r'Token="[^"]*"'),
+              'Token="<REDACTED>"',
+            );
+          }
+          return _maskUrl(a);
+        })
+        .join(' ');
+  }
+
+  Future<void> _cancelAndCleanLocalHls() async {
+    final session = _activeAudioSession;
+    _activeAudioSession = null;
+    if (session != null) {
+      final sid = session.getSessionId();
+      if (sid != null) {
+        try {
+          await FFmpegKit.cancel(sid);
+        } catch (_) {}
+      }
+    }
+    final dir = _hlsDir;
+    if (dir != null && await dir.exists()) {
+      await for (final entity in dir.list()) {
+        if (entity is File &&
+            (entity.path.endsWith('.ts') || entity.path.endsWith('.m3u8'))) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    }
+  }
+
+  Future<void> _cancelAndCleanSubtitles() async {
+    final session = _activeSubSession;
+    _activeSubSession = null;
+    if (session != null) {
+      final sid = session.getSessionId();
+      if (sid != null) {
+        try {
+          await FFmpegKit.cancel(sid);
+        } catch (_) {}
+      }
+    }
+    _localSubtitleReady = false;
+    _subtitleWarning = null;
+    final dir = _hlsDir;
+    if (dir != null) {
+      final subFile = File('${dir.path}/subtitles.vtt');
+      if (await subFile.exists()) {
+        try {
+          await subFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _startLocalHls({double startSec = 0}) async {
+    await _cancelAndCleanLocalHls();
+    final dir = await _ensureHlsDir();
+    final auth = stripTokenAndBuildAuth(_upstreamUrl);
+    final authHeader = auth.headers['Authorization'];
+    final mapAudio = _selectedAudioIndex >= 0
+        ? '0:$_selectedAudioIndex'
+        : '0:a:0';
+
+    final args = <String>[
+      '-y',
+      if (authHeader != null) ...['-headers', '$authHeader\r\n'],
+      if (startSec > 1) ...['-ss', startSec.toStringAsFixed(2)],
+      '-i',
+      auth.cleanUrl,
+      '-map',
+      '0:v:0',
+      '-map',
+      mapAudio,
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      '-ac',
+      '2',
+      '-b:a',
+      '192k',
+      '-sn',
+      '-f',
+      'hls',
+      '-hls_time',
+      '4',
+      '-hls_list_size',
+      '0',
+      '-hls_playlist_type',
+      'event',
+      '-hls_segment_filename',
+      '${dir.path}/seg_%05d.ts',
+      '${dir.path}/master.m3u8',
+    ];
+
+    _log(
+      '[FFMPEG-RELAY] start audioIdx=$_selectedAudioIndex '
+      'ss=${startSec.toStringAsFixed(2)} cmd=${_maskFfmpegArgs(args)}',
+    );
+
+    final session = await FFmpegKit.executeWithArgumentsAsync(
+      args,
+      (completedSession) async {
+        final rc = await completedSession.getReturnCode();
+        _log(
+          '[FFMPEG-RELAY] exit session=${completedSession.getSessionId()} '
+          'rc=${rc?.getValue()}',
+        );
+      },
+    );
+    _activeAudioSession = session;
+
+    // Poll up to 10s (every 200ms) until master.m3u8 exists and has at least one .ts entry.
+    final playlistFile = File('${dir.path}/master.m3u8');
+    for (var i = 0; i < 50; i++) {
+      if (_activeAudioSession != session) return;
+      if (await playlistFile.exists()) {
+        try {
+          final text = await playlistFile.readAsString();
+          if (text.contains('#EXTINF:')) {
+            break;
+          }
+        } catch (_) {}
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+  }
+
+  Future<bool> _extractLocalSubtitle() async {
+    if (_selectedSubtitleIndex < 0) return false;
+    final dir = await _ensureHlsDir();
+    final outFile = File('${dir.path}/subtitles.vtt');
+    if (await outFile.exists()) {
+      try {
+        await outFile.delete();
+      } catch (_) {}
+    }
+
+    final auth = stripTokenAndBuildAuth(_upstreamUrl);
+    final authHeader = auth.headers['Authorization'];
+    final args = <String>[
+      '-y',
+      if (authHeader != null) ...['-headers', '$authHeader\r\n'],
+      '-i',
+      auth.cleanUrl,
+      '-map',
+      '0:$_selectedSubtitleIndex',
+      '-c:s',
+      'webvtt',
+      outFile.path,
+    ];
+
+    _log(
+      '[FFMPEG-SUB] start subIdx=$_selectedSubtitleIndex '
+      'codec=${_subtitleCodec ?? "unknown"} out=${outFile.path}',
+    );
+
+    final completer = Completer<int?>();
+    final session = await FFmpegKit.executeWithArgumentsAsync(
+      args,
+      (completedSession) async {
+        final rc = await completedSession.getReturnCode();
+        if (!completer.isCompleted) {
+          completer.complete(rc?.getValue());
+        }
+      },
+    );
+    _activeSubSession = session;
+
+    final rcVal = await completer.future.timeout(
+      const Duration(seconds: 25),
+      onTimeout: () => null,
+    );
+    if (_activeSubSession == session) {
+      _activeSubSession = null;
+    }
+
+    if (rcVal != null && ReturnCode.isSuccess(ReturnCode(rcVal)) && await outFile.exists()) {
+      final bytes = await outFile.readAsBytes();
+      final preview = utf8.decode(bytes.take(32).toList(), allowMalformed: true).trimLeft();
+      if (bytes.isNotEmpty && preview.startsWith('WEBVTT')) {
+        _localSubtitleReady = true;
+        _subtitleWarning = null;
+        _log('[FFMPEG-SUB] ready bytes=${bytes.length}');
+        return true;
+      }
+    }
+
+    _log('[FFMPEG-SUB] failed rc=$rcVal');
+    _localSubtitleReady = false;
+    return false;
+  }
+
+  Future<void> _prepareSubtitleState() async {
+    await _cancelAndCleanSubtitles();
+    if (_selectedSubtitleIndex < 0) return;
+
+    final codecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
+    if (_bitmapSubtitleCodecs.contains(codecLower)) {
+      _localSubtitleReady = false;
+      _subtitleWarning =
+          'Bitmap subtitles ($codecLower) are not supported in browser casting.';
+      _log('[FFMPEG-SUB] skipped bitmap codec=$codecLower');
+      return;
+    }
+
+    final upstreamBytes = await _fetchUpstreamSubtitleBytes();
+    if (upstreamBytes != null && upstreamBytes.isNotEmpty) {
+      _localSubtitleReady = true;
+      _subtitleWarning = null;
+      return;
+    }
+
+    await _extractLocalSubtitle();
+  }
+
+  bool get _isSubtitleEnabled =>
+      _selectedSubtitleIndex >= 0 &&
+      _subtitleWarning == null &&
+      ((_subtitleUpstreamUrl?.isNotEmpty ?? false) || _localSubtitleReady);
+
   Future<void> startOrUpdate({
     required String upstreamUrl,
     required String browserMediaUrl,
     String? title,
     String? subtitleUpstreamUrl,
+    String? subtitleCodec,
     String? artUpstreamUrl,
     String mdnsHostLabel = 'cracker',
     String? customLogoPath,
     double totalDurationSec = 0,
     int audioIndex = -1,
     int subtitleIndex = -1,
+    double startPositionSec = 0,
+    bool useLocalHls = false,
     String? targetDeviceIp,
   }) async {
     _httpClient ??= (HttpClient()..connectionTimeout = const Duration(seconds: 15));
@@ -137,22 +397,37 @@ class CastWebRelayServer {
       _title = title.trim();
     }
     _subtitleUpstreamUrl = subtitleUpstreamUrl;
+    _subtitleCodec = subtitleCodec;
     _artUpstreamUrl = artUpstreamUrl;
     _mdnsHostLabel = mdnsHostLabel.trim().isEmpty ? 'cracker' : mdnsHostLabel.trim();
     _customLogoPath = customLogoPath;
     _totalDurationSec = totalDurationSec;
     _selectedAudioIndex = audioIndex;
     _selectedSubtitleIndex = subtitleIndex;
-    _log('startOrUpdate audioIdx=$audioIndex subIdx=$subtitleIndex subUrl=${_maskUrl(subtitleUpstreamUrl)}');
+    _useLocalHls = useLocalHls;
+    _log(
+      'startOrUpdate audioIdx=$audioIndex subIdx=$subtitleIndex '
+      'useLocalHls=$useLocalHls subUrl=${_maskUrl(subtitleUpstreamUrl)}',
+    );
 
     _registerCurrentMedia();
+    if (_useLocalHls) {
+      await _startLocalHls(startSec: startPositionSec);
+    } else {
+      await _cancelAndCleanLocalHls();
+    }
+    if (_selectedSubtitleIndex >= 0) {
+      await _prepareSubtitleState();
+    } else {
+      await _cancelAndCleanSubtitles();
+    }
   }
 
   String _maskUrl(String? raw) {
     if (raw == null || raw.isEmpty) return 'none';
     return raw.replaceAll(
       RegExp(r'((?:api_key|ApiKey)=)[^&]+', caseSensitive: false),
-      r'$1***',
+      '<REDACTED>',
     );
   }
 
@@ -177,7 +452,7 @@ class CastWebRelayServer {
 
     _mediaVersion++;
     _subtitleVersion++;
-    _log('Registered media v$_mediaVersion (hls=$browserIsHls, subIdx=$_selectedSubtitleIndex)');
+    _log('Registered media v$_mediaVersion (hls=$browserIsHls, localHls=$_useLocalHls, subIdx=$_selectedSubtitleIndex)');
   }
 
   /// Registers a single media URL directly with [MediaProxy] and returns the
@@ -192,19 +467,29 @@ class CastWebRelayServer {
     );
   }
 
-  void updateTracks({
+  Future<void> updateTracks({
     int? audioIndex,
     int? subtitleIndex,
     String? subtitleUrl,
+    String? subtitleCodec,
     String? upstreamUrl,
     String? browserMediaUrl,
     double? totalDurationSec,
-  }) {
+    double startPositionSec = 0,
+    bool? useLocalHls,
+  }) async {
     var mediaChanged = false;
     var subChanged = false;
 
+    if (useLocalHls != null && useLocalHls != _useLocalHls) {
+      _useLocalHls = useLocalHls;
+      mediaChanged = true;
+    }
     if (audioIndex != null && audioIndex != _selectedAudioIndex) {
       _selectedAudioIndex = audioIndex;
+      if (_useLocalHls) {
+        mediaChanged = true;
+      }
     }
     if (upstreamUrl != null && upstreamUrl.isNotEmpty && upstreamUrl != _upstreamUrl) {
       _upstreamUrl = upstreamUrl;
@@ -223,26 +508,47 @@ class CastWebRelayServer {
       _selectedSubtitleIndex = subtitleIndex;
       subChanged = true;
     }
+    if (subtitleCodec != _subtitleCodec) {
+      _subtitleCodec = subtitleCodec;
+      subChanged = true;
+    }
     if (subtitleUrl != _subtitleUpstreamUrl) {
       _subtitleUpstreamUrl = subtitleUrl;
       subChanged = true;
     }
     if (subChanged || mediaChanged) {
-      _log('updateTracks audioIdx=$_selectedAudioIndex subIdx=$_selectedSubtitleIndex subUrl=${_maskUrl(_subtitleUpstreamUrl)}');
+      _log(
+        'updateTracks audioIdx=$_selectedAudioIndex subIdx=$_selectedSubtitleIndex '
+        'useLocalHls=$_useLocalHls subUrl=${_maskUrl(_subtitleUpstreamUrl)}',
+      );
+    }
+
+    if (subChanged) {
+      if (_selectedSubtitleIndex >= 0) {
+        await _prepareSubtitleState();
+      } else {
+        await _cancelAndCleanSubtitles();
+      }
+      _subtitleVersion++;
     }
 
     if (mediaChanged) {
       _registerCurrentMedia();
+      if (_useLocalHls) {
+        await _startLocalHls(startSec: startPositionSec);
+      } else {
+        await _cancelAndCleanLocalHls();
+      }
       _sendWsCommand('reloadMedia', extra: {
         'mediaUrl': _browserMediaPath(),
-        'subtitleUrl': _selectedSubtitleIndex >= 0 && _subtitleUpstreamUrl != null
+        'resumeSec': _useLocalHls ? 0 : null,
+        'subtitleUrl': _isSubtitleEnabled
             ? '/subtitles.vtt?v=$_subtitleVersion'
             : '',
       });
     } else if (subChanged) {
-      _subtitleVersion++;
       _sendWsCommand('reloadSubtitles', extra: {
-        'subtitleEnabled': _selectedSubtitleIndex >= 0 && _subtitleUpstreamUrl != null,
+        'subtitleEnabled': _isSubtitleEnabled,
         'subtitleVersion': _subtitleVersion,
       });
     }
@@ -302,6 +608,9 @@ class CastWebRelayServer {
   }
 
   String _browserMediaPath() {
+    if (_useLocalHls) {
+      return '/local-hls/master.m3u8?v=$_mediaVersion';
+    }
     final isHls = _browserMediaUrl.toLowerCase().contains('.m3u8');
     return isHls
         ? '/media/master.m3u8?v=$_mediaVersion'
@@ -329,6 +638,11 @@ class CastWebRelayServer {
         return;
       }
 
+      if (path.startsWith('/local-hls/')) {
+        await _serveLocalHls(req);
+        return;
+      }
+
       if (path.startsWith('/media/')) {
         await _proxyToMediaProxy(req);
         return;
@@ -340,8 +654,6 @@ class CastWebRelayServer {
       }
 
       if (path == '/sync/state' || path == '/state') {
-        final subEnabled =
-            _selectedSubtitleIndex >= 0 && (_subtitleUpstreamUrl?.isNotEmpty ?? false);
         req.response.headers.contentType = ContentType.json;
         req.response.headers.set('Cache-Control', 'no-store');
         req.response.write(jsonEncode({
@@ -350,7 +662,8 @@ class CastWebRelayServer {
           'updatedAt': _syncUpdatedAtMs,
           'mediaVersion': _mediaVersion,
           'subtitleVersion': _subtitleVersion,
-          'subtitleEnabled': subEnabled,
+          'subtitleEnabled': _isSubtitleEnabled,
+          'subtitleWarning': _subtitleWarning,
           'mediaUrl': _browserMediaPath(),
         }));
         await req.response.close();
@@ -482,19 +795,43 @@ class CastWebRelayServer {
     await req.response.close();
   }
 
-  /// Serves `/subtitles.vtt` using `Authorization: MediaBrowser Token="..."`,
-  /// falling back from `Stream.vtt` to `Stream.srt` on `400`/`404` and
-  /// converting SRT via `dart_cast`'s [SubtitleConverter.srtToVtt].
-  Future<void> _serveSubtitles(HttpRequest req) async {
-    final subUrl = _subtitleUpstreamUrl;
-    final subEnabled = _selectedSubtitleIndex >= 0 && (subUrl?.isNotEmpty ?? false);
-    if (!subEnabled || subUrl == null) {
-      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=0 bytes=0');
+  Future<void> _serveLocalHls(HttpRequest req) async {
+    final name = req.uri.path.substring('/local-hls/'.length);
+    if (!RegExp(r'^[a-zA-Z0-9._-]+$').hasMatch(name)) {
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
       return;
     }
+    final dir = await _ensureHlsDir();
+    final file = File('${dir.path}/$name');
+    if (!await file.exists()) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+    final isM3u8 = name.toLowerCase().endsWith('.m3u8');
+    req.response.statusCode = HttpStatus.ok;
+    if (isM3u8) {
+      req.response.headers.contentType =
+          ContentType('application', 'vnd.apple.mpegurl', charset: 'utf-8');
+      req.response.headers.set('Cache-Control', 'no-store');
+    } else {
+      req.response.headers.contentType = ContentType('video', 'mp2t');
+      req.response.headers.set('Cache-Control', 'max-age=60');
+    }
+    final len = await file.length();
+    req.response.headers.set('Content-Length', len.toString());
+    if (req.method != 'HEAD') {
+      await req.response.addStream(file.openRead());
+    }
+    await req.response.close();
+  }
 
+  Future<List<int>?> _fetchUpstreamSubtitleBytes() async {
+    final subUrl = _subtitleUpstreamUrl;
+    if (subUrl == null || subUrl.isEmpty || _selectedSubtitleIndex < 0) {
+      return null;
+    }
     final auth = stripTokenAndBuildAuth(subUrl);
     final streamExtRe = RegExp(r'Stream\.[a-zA-Z0-9]+', caseSensitive: false);
     final candidates = <String>[];
@@ -507,20 +844,16 @@ class CastWebRelayServer {
       candidates.add(auth.cleanUrl);
     }
 
-    int lastStatus = 0;
-    List<int>? fetchedBytes;
     for (final candidate in candidates) {
       try {
         final client = _httpClient ?? HttpClient();
         final r = await client.getUrl(Uri.parse(candidate));
         auth.headers.forEach((k, v) => r.headers.set(k, v));
         final resp = await r.close().timeout(const Duration(seconds: 10));
-        lastStatus = resp.statusCode;
         final bytes = await resp.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
         _log('[SUB-RELAY] fetch url=${_maskUrl(candidate)} status=${resp.statusCode} bytes=${bytes.length}');
         if (resp.statusCode == HttpStatus.ok && bytes.isNotEmpty) {
-          fetchedBytes = bytes;
-          break;
+          return bytes;
         }
         if (resp.statusCode != HttpStatus.badRequest &&
             resp.statusCode != HttpStatus.notFound) {
@@ -530,22 +863,52 @@ class CastWebRelayServer {
         _log('[SUB-RELAY] fetch url=${_maskUrl(candidate)} error=$e');
       }
     }
+    return null;
+  }
 
-    if (fetchedBytes == null) {
-      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=$lastStatus bytes=0');
+  /// Serves `/subtitles.vtt` from upstream `Stream.vtt`/`Stream.srt` or
+  /// on-device FFmpeg extraction (`<tempDir>/cracker_cast_hls/subtitles.vtt`).
+  Future<void> _serveSubtitles(HttpRequest req) async {
+    if (_selectedSubtitleIndex < 0 || _subtitleWarning != null) {
+      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=false upstream=0 bytes=0');
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
       return;
     }
 
-    final decoded = SubtitleConverter.decodeText(fetchedBytes);
-    final trimmed = decoded.trimLeft();
-    final vtt = trimmed.startsWith('WEBVTT')
-        ? decoded
-        : SubtitleConverter.srtToVtt(decoded);
-    final outBytes = utf8.encode(vtt);
+    final dir = await _ensureHlsDir();
+    final localSubFile = File('${dir.path}/subtitles.vtt');
+    List<int>? outBytes;
 
-    _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=$subEnabled upstream=$lastStatus bytes=${outBytes.length}');
+    if (_localSubtitleReady && await localSubFile.exists()) {
+      final localBytes = await localSubFile.readAsBytes();
+      if (localBytes.isNotEmpty) {
+        outBytes = localBytes;
+      }
+    }
+
+    if (outBytes == null) {
+      var fetchedBytes = await _fetchUpstreamSubtitleBytes();
+      if (fetchedBytes == null && await _extractLocalSubtitle() && await localSubFile.exists()) {
+        outBytes = await localSubFile.readAsBytes();
+      } else if (fetchedBytes != null) {
+        final decoded = SubtitleConverter.decodeText(fetchedBytes);
+        final trimmed = decoded.trimLeft();
+        final vtt = trimmed.startsWith('WEBVTT')
+            ? decoded
+            : SubtitleConverter.srtToVtt(decoded);
+        outBytes = utf8.encode(vtt);
+      }
+    }
+
+    if (outBytes == null || outBytes.isEmpty) {
+      _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=false bytes=0');
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+
+    _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=true bytes=${outBytes.length}');
 
     req.response.statusCode = HttpStatus.ok;
     req.response.headers.contentType = ContentType('text', 'vtt', charset: 'utf-8');
@@ -852,7 +1215,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         else if(m.cmd==='volume'&&typeof m.value==='number')v.volume=Math.min(1,Math.max(0,m.value));
         else if(m.cmd==='mute')v.muted=!!m.value;
         else if(m.cmd==='stop'){v.pause();v.removeAttribute('src');v.load();}
-        else if(m.cmd==='reloadMedia'){attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,absPos(),!v.paused);}
+        else if(m.cmd==='reloadMedia'){const r=(typeof m.resumeSec==='number')?m.resumeSec:absPos();attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,r,!v.paused);}
         else if(m.cmd==='reloadSubtitles'){subEnabled=!!m.subtitleEnabled;lastSubVer=m.subtitleVersion||lastSubVer;fetchSubtitles(lastSubVer);}
       }catch(_){}
     };
@@ -883,6 +1246,15 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   }
 
   Future<void> stop() async {
+    await _cancelAndCleanLocalHls();
+    await _cancelAndCleanSubtitles();
+    final dir = _hlsDir;
+    _hlsDir = null;
+    if (dir != null && await dir.exists()) {
+      try {
+        await dir.delete(recursive: true);
+      } catch (_) {}
+    }
     for (final ws in _browserSockets.toList()) {
       try {
         await ws.close();
@@ -896,6 +1268,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     _httpClient = null;
     _proxiedDirectUrl = null;
     _proxiedBrowserUrl = null;
+    _useLocalHls = false;
     _log('CastWebRelayServer stopped');
   }
 }

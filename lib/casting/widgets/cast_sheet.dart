@@ -552,12 +552,19 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                                     child: Text(s.label, overflow: TextOverflow.ellipsis),
                                   )),
                             ],
-                            onChanged: (idx) {
+                            onChanged: (idx) async {
                               if (idx == null) {
-                                notifier.selectSubtitleTrack(null);
+                                await notifier.selectSubtitleTrack(null);
                               } else {
                                 final track = state.currentItem!.subtitles.where((s) => s.index == idx).firstOrNull;
-                                notifier.selectSubtitleTrack(track);
+                                await notifier.selectSubtitleTrack(track);
+                              }
+                              if (!mounted) return;
+                              final warn = ref.read(castEngineProvider).subtitleWarning;
+                              if (warn != null && warn.isNotEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(warn)),
+                                );
                               }
                             },
                           ),
