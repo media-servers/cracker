@@ -1361,11 +1361,26 @@ class CastWebRelayServer {
 
   String _buildHtml() {
     final safeTitle = _escHtml(_title);
-    final safeCode = _escHtml(_browserCode);
     final safeMedia = _escHtml(_browserMediaPath());
     final safeHost = _escHtml(_mdnsHostLabel);
-    final initialSubEnabled =
-        _selectedSubtitleIndex >= 0 && _subtitleUpstreamUrl != null;
+    final initialSubEnabled = _isSubtitleEnabled;
+
+    const svgPlay =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+    const svgPause =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+    const svgVolOn =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+    const svgVolMute =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+    const svgCc =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 9.5a2.5 2.5 0 0 0-3.5 0 2.5 2.5 0 0 0 0 5 2.5 2.5 0 0 0 3.5 0"/><path d="M17.5 9.5a2.5 2.5 0 0 0-3.5 0 2.5 2.5 0 0 0 0 5 2.5 2.5 0 0 0 3.5 0"/></svg>';
+    const svgFsEnter =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    const svgFsExit =
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    const svgUnlock =
+        '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
 
     return '''<!DOCTYPE html>
 <html lang="en">
@@ -1379,53 +1394,100 @@ class CastWebRelayServer {
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}
-#wrap{display:flex;flex-direction:column;height:100%}
-#bar{display:flex;align-items:center;gap:12px;padding:10px 14px;background:#0b0b0b;border-bottom:1px solid #222;font-size:13px}
-#title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
-#status{font-size:12px;color:#9ca3af}
-#status.ok{color:#4ade80}
-#code{font-family:monospace;background:#1a1a1a;padding:3px 7px;border-radius:6px;border:1px solid #333}
-button{background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}
-button:hover{background:#2d2d2d}
-#stage{position:relative;flex:1;min-height:0;display:flex;background:#000}
-video{width:100%;height:100%;background:#000;outline:none;min-height:0}
-#seek-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;background:#0b0b0b;border-top:1px solid #222;font-size:12px;font-variant-numeric:tabular-nums}
+#player-root{position:fixed;inset:0;width:100vw;height:100vh;background:#000;overflow:hidden}
+#player-root.controls-hidden{cursor:none}
+#player-root.controls-hidden #controls{opacity:0;pointer-events:none}
+#bar{display:none}
+video{width:100%;height:100%;object-fit:contain;background:#000;outline:none;display:block}
+#subtitle-overlay{position:absolute;left:0;right:0;bottom:8%;z-index:20;pointer-events:none;text-align:center;padding:0 7.5%}
+#subtitle-text{display:none;max-width:100%;font-size:clamp(16px,2.2vw,28px);line-height:1.4;color:#fff;background:rgba(0,0,0,0.72);padding:4px 12px;border-radius:6px;white-space:pre-line}
+#controls{position:absolute;left:0;right:0;bottom:0;z-index:30;padding:24px 16px 14px;background:linear-gradient(transparent,rgba(0,0,0,0.85));display:flex;flex-direction:column;gap:8px;transition:opacity .25s ease}
+#seek-bar{display:flex;align-items:center;gap:10px;font-size:12px;font-variant-numeric:tabular-nums}
 #seek-bar.hidden{display:none}
-#seek{flex:1;accent-color:#f59e0b;cursor:pointer}
-#time-label{color:#d1d5db;min-width:110px;text-align:right}
-#unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.78);z-index:20}
+#seek{flex:1;accent-color:#f59e0b;cursor:pointer;height:4px}
+#time-label{color:#e5e7eb;min-width:100px;text-align:right}
+#icon-row{display:flex;align-items:center;justify-content:space-between}
+.ctrl-group{display:flex;align-items:center;gap:8px}
+.icon-btn{background:transparent;color:#fff;border:none;border-radius:8px;padding:6px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;opacity:.9;transition:opacity .15s,color .15s,background .15s}
+.icon-btn:hover{background:rgba(255,255,255,0.12);opacity:1}
+.icon-btn.cc-off{opacity:.42}
+.icon-btn.cc-on{color:#f59e0b;opacity:1}
+#unlock-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.35);z-index:25;pointer-events:auto}
 #unlock-overlay.show{display:flex}
-#unlock{background:#f59e0b;color:#111;border:3px solid transparent;border-radius:14px;padding:16px 28px;font-size:18px;font-weight:700;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,0.6)}
+@keyframes pulseGlow{0%,100%{transform:scale(1);opacity:.92}50%{transform:scale(1.08);opacity:.68}}
+#unlock{background:rgba(245,158,11,0.92);color:#111;border:none;border-radius:50%;width:84px;height:84px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,0.6);animation:pulseGlow 1.8s ease-in-out infinite}
 </style>
 </head>
 <body>
-<div id="wrap">
-  <div id="bar">
-    <span id="title">$safeTitle</span>
-    <span id="code">Code: $safeCode</span>
-    <span id="status">Connecting...</span>
-    <button id="fs" type="button">Fullscreen</button>
+<div id="player-root">
+  <div id="bar"></div>
+  <video id="v" autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
+  <div id="subtitle-overlay"><span id="subtitle-text"></span></div>
+  <div id="unlock-overlay" role="dialog" aria-label="Unmute and Play">
+    <button id="unlock" type="button" tabindex="0" aria-label="Unmute and Play" title="Unmute and Play">$svgUnlock</button>
   </div>
-  <div id="stage">
-    <video id="v" autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
-    <div id="subtitle-overlay" style="position: absolute; bottom: 8%; left: 50%; transform: translateX(-50%); max-width: 85%; text-align: center; pointer-events: none; z-index: 9999; font-size: clamp(16px, 2.2vw, 28px); line-height: 1.4; color: #fff; background: rgba(0, 0, 0, 0.72); padding: 4px 12px; border-radius: 6px; display: none; white-space: pre-line;"></div>
-    <div id="unlock-overlay" role="dialog" aria-label="Unlock Playback">
-      <button id="unlock" type="button" tabindex="0">Press OK to Start Playback</button>
+  <div id="controls">
+    <div id="seek-bar" class="${_totalDurationSec > 0 ? '' : 'hidden'}">
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+      <span id="time-label">00:00 / 00:00</span>
     </div>
-  </div>
-  <div id="seek-bar" class="${_totalDurationSec > 0 ? '' : 'hidden'}">
-    <button id="pp" type="button">Pause</button>
-    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
-    <span id="time-label">00:00 / 00:00</span>
+    <div id="icon-row">
+      <div class="ctrl-group">
+        <button id="pp" class="icon-btn" type="button" aria-label="Pause" title="Play / Pause">$svgPause</button>
+        <button id="mute-btn" class="icon-btn" type="button" aria-label="Mute" title="Mute / Unmute">$svgVolOn</button>
+      </div>
+      <div class="ctrl-group">
+        <button id="cc-btn" class="icon-btn ${initialSubEnabled ? 'cc-on' : 'cc-off'}" type="button" aria-label="Subtitles" title="Subtitles (CC)">$svgCc</button>
+        <button id="fs" class="icon-btn" type="button" aria-label="Fullscreen" title="Fullscreen">$svgFsEnter</button>
+      </div>
+    </div>
   </div>
 </div>
 <script>
 window.MEDIA_DURATION_SEC=$_totalDurationSec;
 window.BROWSER_MEDIA_URL='$safeMedia';
 (function(){
-  const v=document.getElementById('v'),t=document.getElementById('title'),s=document.getElementById('status'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),ppBtn=document.getElementById('pp');
+  const root=document.getElementById('player-root'),v=document.getElementById('v'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),subText=document.getElementById('subtitle-text'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),ppBtn=document.getElementById('pp'),muteBtn=document.getElementById('mute-btn'),ccBtn=document.getElementById('cc-btn');
+  const SVG_PLAY='$svgPlay',SVG_PAUSE='$svgPause',SVG_VOL_ON='$svgVolOn',SVG_VOL_MUTE='$svgVolMute',SVG_FS_ENTER='$svgFsEnter',SVG_FS_EXIT='$svgFsExit';
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,hls=null,pgsRenderer=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=$_subtitleVersion,subEnabled=$initialSubEnabled,subFormat='$_localSubtitleFormat',vttCues=[];
+  let ws=null,rt=null,hls=null,pgsRenderer=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=-1,subEnabled=$initialSubEnabled,subUserHidden=false,subFormat='$_localSubtitleFormat',vttCues=[],hideTimer=null;
+  function updatePlayIcon(){
+    const paused=v.paused||v.ended;
+    ppBtn.innerHTML=paused?SVG_PLAY:SVG_PAUSE;
+    ppBtn.setAttribute('aria-label',paused?'Play':'Pause');
+  }
+  function updateMuteIcon(){
+    const muted=v.muted||v.volume===0;
+    muteBtn.innerHTML=muted?SVG_VOL_MUTE:SVG_VOL_ON;
+    muteBtn.setAttribute('aria-label',muted?'Unmute':'Mute');
+  }
+  function updateCcIcon(){
+    const active=subEnabled&&!subUserHidden;
+    ccBtn.classList.toggle('cc-on',active);
+    ccBtn.classList.toggle('cc-off',!active);
+  }
+  function updateFsIcon(){
+    const inFs=!!(document.fullscreenElement||document.webkitFullscreenElement);
+    f.innerHTML=inFs?SVG_FS_EXIT:SVG_FS_ENTER;
+    f.setAttribute('aria-label',inFs?'Exit Fullscreen':'Fullscreen');
+  }
+  function scheduleHide(){
+    clearTimeout(hideTimer);
+    if(!v.paused&&!v.ended){
+      hideTimer=setTimeout(function(){root.classList.add('controls-hidden');},2500);
+    }
+  }
+  function showControls(){
+    root.classList.remove('controls-hidden');
+    scheduleHide();
+  }
+  function tryFullscreen(){
+    if(document.fullscreenElement||document.webkitFullscreenElement)return;
+    try{
+      if(root.requestFullscreen){root.requestFullscreen().catch(function(){});}
+      else if(root.webkitRequestFullscreen){root.webkitRequestFullscreen();}
+    }catch(_){}
+  }
   function destroyPgs(){
     if(pgsRenderer){
       try{pgsRenderer.dispose();}catch(e){}
@@ -1436,6 +1498,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     destroyPgs();
     vttCues=[];
     renderSubOverlay();
+    if(subUserHidden)return;
     const videoEl=document.getElementById('v');
     if(!window.libpgs||!window.libpgs.PgsRenderer){
       console.warn('[SUB-UI] libpgs not loaded');
@@ -1445,7 +1508,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       video:videoEl,
       subUrl:'/subtitles.sup?v='+ver,
     });
-    console.log('[SUB-UI] libpgs attached /subtitles.sup?v='+ver);
+    console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=pgs subtitleVersion='+ver+' libpgs=attached');
   }
   function fmtTime(sec){
     if(!Number.isFinite(sec)||sec<0)sec=0;
@@ -1491,8 +1554,8 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     return cues;
   }
   function renderSubOverlay(){
-    if(!subOverlay)return;
-    if(!subEnabled){subOverlay.innerText='';subOverlay.style.display='none';return;}
+    if(!subOverlay||!subText)return;
+    if(!subEnabled||subUserHidden){subText.innerText='';subText.style.display='none';return;}
     const cur=absPos(),active=[];
     if(vttCues.length>0){
       for(let i=0;i<vttCues.length;i++){if(cur>=vttCues[i].start&&cur<=vttCues[i].end)active.push(vttCues[i].text);}
@@ -1509,8 +1572,8 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         }
       }
     }
-    if(active.length>0){subOverlay.innerText=active.join('\\n');subOverlay.style.display='block';}
-    else{subOverlay.innerText='';subOverlay.style.display='none';}
+    if(active.length>0){subText.innerText=active.join('\\n');subText.style.display='inline-block';}
+    else{subText.innerText='';subText.style.display='none';}
   }
   function fetchSubtitles(ver){
     if(!subEnabled){vttCues=[];renderSubOverlay();return;}
@@ -1518,11 +1581,11 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       return res.text().then(function(body){
         const cues=res.ok?parseVtt(body):[];
         vttCues=cues;
-        console.log('[SUB-UI] enabled='+subEnabled+' status='+res.status+' cues='+cues.length);
+        console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=vtt subtitleVersion='+ver+' status='+res.status+' cues='+cues.length);
         renderSubOverlay();
       });
     }).catch(function(){
-      console.log('[SUB-UI] enabled='+subEnabled+' status=0 cues=0');
+      console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=vtt subtitleVersion='+ver+' status=0 cues=0');
       vttCues=[];renderSubOverlay();
     });
   }
@@ -1536,6 +1599,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       hls.on(window.Hls.Events.MANIFEST_PARSED,function(){
         if(resumeSec>0)v.currentTime=resumeSec;
         renderSubOverlay();
+        tryFullscreen();
         if(shouldPlay)safePlay();
       });
       hls.on(window.Hls.Events.ERROR,function(ev,data){
@@ -1555,6 +1619,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         v.removeEventListener('loadedmetadata',onMeta);
         if(resumeSec>0)v.currentTime=resumeSec;
         renderSubOverlay();
+        tryFullscreen();
         if(shouldPlay)safePlay();
       });
       v.load();
@@ -1562,12 +1627,12 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   }
   v.addEventListener('timeupdate',function(){updateTimeline();renderSubOverlay();});
   seekEl.addEventListener('input',function(){
-    isScrubbing=true;
+    isScrubbing=true;showControls();
     const dur=effDur();
     if(dur>0)timeLbl.textContent=fmtTime((Number(seekEl.value)/1000)*dur)+' / '+fmtTime(dur);
   });
   seekEl.addEventListener('change',function(){
-    isScrubbing=false;
+    isScrubbing=false;showControls();
     const dur=effDur();
     if(dur<=0)return;
     v.currentTime=(Number(seekEl.value)/1000)*dur;
@@ -1576,13 +1641,21 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   function showUnlock(){uWrap.classList.add('show');try{uBtn.focus();}catch(_){}}
   function hideUnlock(){uWrap.classList.remove('show');}
   function safePlay(){
-    v.muted=false;v.volume=1;
+    v.muted=false;v.volume=1;updateMuteIcon();
     const p=v.play();
     if(p&&typeof p.then==='function'){
-      p.then(function(){hideUnlock();}).catch(function(err){if(err&&err.name==='NotAllowedError')showUnlock();});
+      p.then(function(){hideUnlock();updatePlayIcon();scheduleHide();}).catch(function(err){
+        if(err&&err.name==='NotAllowedError'){
+          v.muted=true;updateMuteIcon();
+          const mp=v.play();
+          if(mp&&typeof mp.then==='function'){
+            mp.then(function(){updatePlayIcon();showUnlock();scheduleHide();}).catch(function(){showUnlock();});
+          }else{showUnlock();}
+        }
+      });
     }
   }
-  uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;v.volume=1;v.play().catch(function(){});});
+  uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;v.volume=1;updateMuteIcon();v.play().catch(function(){});tryFullscreen();showControls();});
   function sendState(){
     if(!ws||ws.readyState!==1)return;
     ws.send(JSON.stringify({isPlaying:!v.paused&&!v.ended,buffering:buf,position:absPos(),duration:effDur(),volume:v.volume,muted:v.muted}));
@@ -1594,11 +1667,13 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   function applySubtitleState(enabled,fmt,ver){
     subEnabled=!!enabled;
     subFormat=fmt||'vtt';
-    lastSubVer=ver||lastSubVer;
-    if(!subEnabled){
+    lastSubVer=(ver!==undefined&&ver!==null)?ver:lastSubVer;
+    updateCcIcon();
+    if(!subEnabled||subUserHidden){
       destroyPgs();
       vttCues=[];
       renderSubOverlay();
+      console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat='+subFormat+' subtitleVersion='+lastSubVer+' hidden='+subUserHidden);
       return;
     }
     if(subFormat==='pgs'){
@@ -1624,35 +1699,62 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   function connectWs(){
     const proto=location.protocol==='https:'?'wss://':'ws://';
     ws=new WebSocket(proto+location.host+'/ws');
-    ws.onopen=function(){s.textContent='Connected';s.className='ok';sendState();};
-    ws.onclose=function(){s.textContent='Reconnecting...';s.className='';clearTimeout(rt);rt=setTimeout(connectWs,2000);};
+    ws.onopen=function(){sendState();};
+    ws.onclose=function(){clearTimeout(rt);rt=setTimeout(connectWs,2000);};
     ws.onmessage=function(e){
       try{
         const m=JSON.parse(e.data);
         if(m.cmd==='play')safePlay();
         else if(m.cmd==='pause')v.pause();
         else if(m.cmd==='seek'&&typeof m.value==='number')v.currentTime=m.value;
-        else if(m.cmd==='volume'&&typeof m.value==='number')v.volume=Math.min(1,Math.max(0,m.value));
-        else if(m.cmd==='mute')v.muted=!!m.value;
+        else if(m.cmd==='volume'&&typeof m.value==='number'){v.volume=Math.min(1,Math.max(0,m.value));updateMuteIcon();}
+        else if(m.cmd==='mute'){v.muted=!!m.value;updateMuteIcon();}
         else if(m.cmd==='stop'){destroyPgs();v.pause();v.removeAttribute('src');v.load();}
         else if(m.cmd==='reloadMedia'){const r=(typeof m.resumeSec==='number')?m.resumeSec:absPos();attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,r,!v.paused);}
         else if(m.cmd==='reloadSubtitles'){applySubtitleState(m.subtitleEnabled,m.subtitleFormat,m.subtitleVersion);}
       }catch(_){}
     };
   }
-  function togglePlay(){if(v.paused||v.ended)safePlay();else v.pause();}
+  function togglePlay(){if(v.paused||v.ended)safePlay();else v.pause();showControls();}
   ppBtn.addEventListener('click',togglePlay);
   v.addEventListener('click',togglePlay);
-  v.addEventListener('play',function(){ppBtn.textContent='Pause';sendState();postSyncAction('play');});
-  v.addEventListener('pause',function(){ppBtn.textContent='Play';sendState();postSyncAction('pause');});
+  muteBtn.addEventListener('click',function(){v.muted=!v.muted;if(!v.muted&&v.volume===0)v.volume=1;updateMuteIcon();sendState();showControls();});
+  ccBtn.addEventListener('click',function(){
+    subUserHidden=!subUserHidden;
+    updateCcIcon();
+    applySubtitleState(subEnabled,subFormat,lastSubVer);
+    showControls();
+  });
+  v.addEventListener('play',function(){updatePlayIcon();sendState();postSyncAction('play');scheduleHide();});
+  v.addEventListener('pause',function(){updatePlayIcon();sendState();postSyncAction('pause');showControls();});
   v.addEventListener('seeked',function(){sendState();postSyncAction('seek');});
-  f.addEventListener('click',function(){if(!document.fullscreenElement)document.getElementById('wrap').requestFullscreen().catch(function(){});else document.exitFullscreen().catch(function(){});});
-  attachMedia(window.BROWSER_MEDIA_URL,0,true);
-  applySubtitleState(subEnabled,subFormat,lastSubVer);
-  updateTimeline();
-  connectWs();
-  setInterval(sendState,1500);
-  setInterval(pollSyncState,1500);
+  f.addEventListener('click',function(){
+    if(!(document.fullscreenElement||document.webkitFullscreenElement)){tryFullscreen();}
+    else if(document.exitFullscreen){document.exitFullscreen().catch(function(){});}
+    else if(document.webkitExitFullscreen){document.webkitExitFullscreen();}
+    showControls();
+  });
+  document.addEventListener('fullscreenchange',updateFsIcon);
+  document.addEventListener('webkitfullscreenchange',updateFsIcon);
+  root.addEventListener('mousemove',showControls);
+  root.addEventListener('touchstart',showControls,{passive:true});
+  function onFirstTap(){tryFullscreen();}
+  root.addEventListener('click',onFirstTap,{once:true});
+  root.addEventListener('touchend',onFirstTap,{once:true,passive:true});
+  function startPlayer(){
+    updatePlayIcon();updateMuteIcon();updateCcIcon();updateFsIcon();
+    attachMedia(window.BROWSER_MEDIA_URL,0,true);
+    if(subEnabled)applySubtitleState(subEnabled,subFormat,$_subtitleVersion);
+    updateTimeline();
+    connectWs();
+    pollSyncState();
+    tryFullscreen();
+    scheduleHide();
+    setInterval(sendState,1500);
+    setInterval(pollSyncState,1500);
+  }
+  if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',startPlayer);}
+  else{startPlayer();}
 })();
 </script>
 </body>
