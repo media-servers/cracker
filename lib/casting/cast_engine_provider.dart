@@ -807,7 +807,10 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       final audioCount = currentItem?.audioTracks.length ?? 0;
       final audioCodec = _inferAudioCodec(selectedAudio);
       final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
-      final useLocalHls = audioCount > 1 || (audioCodec.isNotEmpty && !isBrowserSafeAudio);
+      final subIdx = currentItem?.selectedSubtitleIndex ?? -1;
+      final useLocalHls = audioCount > 1 ||
+          !isBrowserSafeAudio ||
+          (state.settings.burnInSubtitles && subIdx >= 0);
 
       await _relayServer.startOrUpdate(
         upstreamUrl: effectiveUpstream,
@@ -820,9 +823,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         customLogoPath: branding.customLogoPath,
         totalDurationSec: totalDur,
         audioIndex: currentItem?.selectedAudioIndex ?? -1,
-        subtitleIndex: currentItem?.selectedSubtitleIndex ?? -1,
+        subtitleIndex: subIdx,
         startPositionSec: currentItem?.resumePositionSec ?? 0,
         useLocalHls: useLocalHls,
+        burnInSubtitles: state.settings.burnInSubtitles,
+        audioCount: audioCount,
+        detectedAudioCodec: audioCodec,
         targetDeviceIp: state.selectedDevice?.host,
       );
 
@@ -1331,12 +1337,43 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         .toString();
   }
 
+  Future<void> setBurnInSubtitles(bool enabled) async {
+    updateSettings((s) => s.copyWith(burnInSubtitles: enabled));
+    final item = state.currentItem;
+    if (!state.isRunning || item == null) return;
+    final subIdx = item.selectedSubtitleIndex ?? -1;
+    if (subIdx < 0) return;
+    final selectedAudio = item.audioTracks
+            .where((t) => t.index == item.selectedAudioIndex)
+            .firstOrNull ??
+        item.audioTracks.firstOrNull;
+    final audioCodec = _inferAudioCodec(selectedAudio);
+    final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
+    final useLocalHls =
+        item.audioTracks.length > 1 || !isBrowserSafeAudio || enabled;
+
+    await _relayServer.updateTracks(
+      burnInSubtitles: enabled,
+      useLocalHls: useLocalHls,
+      startPositionSec: state.positionSec,
+      audioCount: item.audioTracks.length,
+      detectedAudioCodec: audioCodec,
+    );
+    state = state.copyWith(
+      subtitleVttUrl: (state.browserUrl != null && !enabled && _relayServer.subtitleWarning == null)
+          ? '${state.browserUrl}/subtitles.vtt'
+          : null,
+      subtitleWarning: _relayServer.subtitleWarning,
+      clearSubtitleWarning: _relayServer.subtitleWarning == null,
+    );
+  }
+
   Future<void> selectSubtitleTrack(CastTrackOption? track) async {
     final item = state.currentItem;
     if (item == null) return;
     final subIndex = track?.index ?? -1;
     final isBitmap = _isBitmapSubtitle(track);
-    final subUrl = (subIndex >= 0 && !isBitmap)
+    final subUrl = (subIndex >= 0 && (!isBitmap || state.settings.burnInSubtitles))
         ? _resolveSubtitleUpstreamUrl(item.upstreamUrl, track, null)
         : null;
     final updated = item.copyWith(
@@ -1346,15 +1383,26 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     final nextQueue = [...state.queue];
     nextQueue[state.currentQueueIndex] = updated;
     state = state.copyWith(queue: nextQueue);
+    final selectedAudio = updated.audioTracks
+            .where((t) => t.index == updated.selectedAudioIndex)
+            .firstOrNull ??
+        updated.audioTracks.firstOrNull;
     await _relayServer.updateTracks(
       audioIndex: updated.selectedAudioIndex,
       subtitleIndex: subIndex,
       subtitleUrl: subUrl,
       subtitleCodec: track?.codec,
       upstreamUrl: updated.upstreamUrl,
+      startPositionSec: state.positionSec,
+      burnInSubtitles: state.settings.burnInSubtitles,
+      audioCount: updated.audioTracks.length,
+      detectedAudioCodec: _inferAudioCodec(selectedAudio),
     );
     state = state.copyWith(
-      subtitleVttUrl: (state.browserUrl != null && subIndex >= 0 && _relayServer.subtitleWarning == null)
+      subtitleVttUrl: (state.browserUrl != null &&
+              subIndex >= 0 &&
+              !state.settings.burnInSubtitles &&
+              _relayServer.subtitleWarning == null)
           ? '${state.browserUrl}/subtitles.vtt'
           : null,
       subtitleWarning: _relayServer.subtitleWarning,
@@ -1406,6 +1454,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       browserMediaUrl: browserUrl,
       startPositionSec: savedPos,
       useLocalHls: true,
+      burnInSubtitles: state.settings.burnInSubtitles,
+      audioCount: item.audioTracks.length,
+      detectedAudioCodec: _inferAudioCodec(track),
     );
     if (state.casting && state.selectedDevice != null && !state.castingToBrowser) {
       await castToDevice(

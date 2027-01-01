@@ -39,6 +39,7 @@ class CastWebRelayServer {
   FFmpegSession? _activeAudioSession;
   FFmpegSession? _activeSubSession;
   bool _useLocalHls = false;
+  bool _burnInSubtitles = false;
   bool _localSubtitleReady = false;
   String? _subtitleWarning;
   String? _subtitleCodec;
@@ -201,6 +202,11 @@ class CastWebRelayServer {
     final mapAudio = _selectedAudioIndex >= 0
         ? '0:$_selectedAudioIndex'
         : '0:a:0';
+    final doBurnIn = _burnInSubtitles && _selectedSubtitleIndex >= 0;
+    final subCodecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
+    final isBitmapSub = _bitmapSubtitleCodecs.contains(subCodecLower);
+    final localSubFile = File('${dir.path}/subtitles.vtt');
+    final canBurnTextSub = doBurnIn && !isBitmapSub && await localSubFile.exists();
 
     final args = <String>[
       '-y',
@@ -208,19 +214,51 @@ class CastWebRelayServer {
       if (startSec > 1) ...['-ss', startSec.toStringAsFixed(2)],
       '-i',
       auth.cleanUrl,
-      '-map',
-      '0:v:0',
-      '-map',
-      mapAudio,
-      '-c:v',
-      'copy',
+      if (doBurnIn && isBitmapSub) ...[
+        '-filter_complex',
+        '[0:v:0][0:$_selectedSubtitleIndex]overlay[v]',
+        '-map',
+        '[v]',
+        '-map',
+        mapAudio,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '23',
+        '-pix_fmt',
+        'yuv420p',
+      ] else if (canBurnTextSub) ...[
+        '-vf',
+        "subtitles='${localSubFile.path.replaceAll("'", "\\'")}'",
+        '-map',
+        '0:v:0',
+        '-map',
+        mapAudio,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '23',
+        '-pix_fmt',
+        'yuv420p',
+      ] else ...[
+        '-map',
+        '0:v:0',
+        '-map',
+        mapAudio,
+        '-c:v',
+        'copy',
+        '-sn',
+      ],
       '-c:a',
       'aac',
       '-ac',
       '2',
       '-b:a',
       '192k',
-      '-sn',
       '-f',
       'hls',
       '-hls_time',
@@ -337,10 +375,34 @@ class CastWebRelayServer {
     if (_selectedSubtitleIndex < 0) return;
 
     final codecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
-    if (_bitmapSubtitleCodecs.contains(codecLower)) {
+    final isBitmap = _bitmapSubtitleCodecs.contains(codecLower);
+
+    if (_burnInSubtitles) {
+      if (!isBitmap) {
+        final dir = await _ensureHlsDir();
+        final outFile = File('${dir.path}/subtitles.vtt');
+        final upstreamBytes = await _fetchUpstreamSubtitleBytes();
+        if (upstreamBytes != null && upstreamBytes.isNotEmpty) {
+          final decoded = SubtitleConverter.decodeText(upstreamBytes);
+          final trimmed = decoded.trimLeft();
+          final vtt = trimmed.startsWith('WEBVTT')
+              ? decoded
+              : SubtitleConverter.srtToVtt(decoded);
+          await outFile.writeAsBytes(utf8.encode(vtt));
+        } else {
+          await _extractLocalSubtitle();
+        }
+      }
+      // Keep subtitleEnabled = false during burn-in so browser doesn't draw duplicate overlay.
+      _localSubtitleReady = false;
+      _subtitleWarning = null;
+      return;
+    }
+
+    if (isBitmap) {
       _localSubtitleReady = false;
       _subtitleWarning =
-          'Bitmap subtitles ($codecLower) are not supported in browser casting.';
+          'Bitmap subtitles ($codecLower) are not supported in browser casting. Enable "Burn in subtitles" to render them.';
       _log('[FFMPEG-SUB] skipped bitmap codec=$codecLower');
       return;
     }
@@ -356,6 +418,7 @@ class CastWebRelayServer {
   }
 
   bool get _isSubtitleEnabled =>
+      !_burnInSubtitles &&
       _selectedSubtitleIndex >= 0 &&
       _subtitleWarning == null &&
       ((_subtitleUpstreamUrl?.isNotEmpty ?? false) || _localSubtitleReady);
@@ -374,6 +437,9 @@ class CastWebRelayServer {
     int subtitleIndex = -1,
     double startPositionSec = 0,
     bool useLocalHls = false,
+    bool burnInSubtitles = false,
+    int audioCount = 0,
+    String? detectedAudioCodec,
     String? targetDeviceIp,
   }) async {
     _httpClient ??= (HttpClient()..connectionTimeout = const Duration(seconds: 15));
@@ -404,22 +470,25 @@ class CastWebRelayServer {
     _totalDurationSec = totalDurationSec;
     _selectedAudioIndex = audioIndex;
     _selectedSubtitleIndex = subtitleIndex;
-    _useLocalHls = useLocalHls;
+    _burnInSubtitles = burnInSubtitles;
+    _useLocalHls = useLocalHls || (_burnInSubtitles && _selectedSubtitleIndex >= 0);
+
     _log(
-      'startOrUpdate audioIdx=$audioIndex subIdx=$subtitleIndex '
-      'useLocalHls=$useLocalHls subUrl=${_maskUrl(subtitleUpstreamUrl)}',
+      '[CAST-MODE] useLocalHls=$_useLocalHls burnInSubs=$_burnInSubtitles '
+      'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
+      'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
     );
 
     _registerCurrentMedia();
-    if (_useLocalHls) {
-      await _startLocalHls(startSec: startPositionSec);
-    } else {
-      await _cancelAndCleanLocalHls();
-    }
     if (_selectedSubtitleIndex >= 0) {
       await _prepareSubtitleState();
     } else {
       await _cancelAndCleanSubtitles();
+    }
+    if (_useLocalHls) {
+      await _startLocalHls(startSec: startPositionSec);
+    } else {
+      await _cancelAndCleanLocalHls();
     }
   }
 
@@ -477,12 +546,26 @@ class CastWebRelayServer {
     double? totalDurationSec,
     double startPositionSec = 0,
     bool? useLocalHls,
+    bool? burnInSubtitles,
+    int audioCount = 0,
+    String? detectedAudioCodec,
   }) async {
     var mediaChanged = false;
     var subChanged = false;
 
+    if (burnInSubtitles != null && burnInSubtitles != _burnInSubtitles) {
+      _burnInSubtitles = burnInSubtitles;
+      if (_selectedSubtitleIndex >= 0) {
+        mediaChanged = true;
+      }
+      subChanged = true;
+    }
     if (useLocalHls != null && useLocalHls != _useLocalHls) {
       _useLocalHls = useLocalHls;
+      mediaChanged = true;
+    }
+    if (_burnInSubtitles && _selectedSubtitleIndex >= 0 && !_useLocalHls) {
+      _useLocalHls = true;
       mediaChanged = true;
     }
     if (audioIndex != null && audioIndex != _selectedAudioIndex) {
@@ -507,6 +590,10 @@ class CastWebRelayServer {
     if (subtitleIndex != null && subtitleIndex != _selectedSubtitleIndex) {
       _selectedSubtitleIndex = subtitleIndex;
       subChanged = true;
+      if (_burnInSubtitles) {
+        mediaChanged = true;
+        if (_selectedSubtitleIndex >= 0) _useLocalHls = true;
+      }
     }
     if (subtitleCodec != _subtitleCodec) {
       _subtitleCodec = subtitleCodec;
@@ -518,8 +605,9 @@ class CastWebRelayServer {
     }
     if (subChanged || mediaChanged) {
       _log(
-        'updateTracks audioIdx=$_selectedAudioIndex subIdx=$_selectedSubtitleIndex '
-        'useLocalHls=$_useLocalHls subUrl=${_maskUrl(_subtitleUpstreamUrl)}',
+        '[CAST-MODE] useLocalHls=$_useLocalHls burnInSubs=$_burnInSubtitles '
+        'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
+        'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
       );
     }
 

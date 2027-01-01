@@ -730,9 +730,10 @@ class _Go2TvCastSheetState extends ConsumerState<Go2TvCastSheet> with WidgetsBin
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Burn-in PGS / Bitmap Subtitles'),
+                    title: const Text('Burn in subtitles (high phone CPU)'),
+                    subtitle: const Text('Use only for bitmap (PGS/DVD) subtitles in browsers.'),
                     value: state.settings.burnInSubtitles,
-                    onChanged: (v) => notifier.updateSettings((s) => s.copyWith(burnInSubtitles: v)),
+                    onChanged: (v) => notifier.setBurnInSubtitles(v),
                   ),
                   const SizedBox(height: 6),
                   Row(
