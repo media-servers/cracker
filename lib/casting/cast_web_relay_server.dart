@@ -143,8 +143,17 @@ class CastWebRelayServer {
     _totalDurationSec = totalDurationSec;
     _selectedAudioIndex = audioIndex;
     _selectedSubtitleIndex = subtitleIndex;
+    _log('startOrUpdate audioIdx=$audioIndex subIdx=$subtitleIndex subUrl=${_maskUrl(subtitleUpstreamUrl)}');
 
     _registerCurrentMedia();
+  }
+
+  String _maskUrl(String? raw) {
+    if (raw == null || raw.isEmpty) return 'none';
+    return raw.replaceAll(
+      RegExp(r'((?:api_key|ApiKey)=)[^&]+', caseSensitive: false),
+      r'$1***',
+    );
   }
 
   void _registerCurrentMedia() {
@@ -217,6 +226,9 @@ class CastWebRelayServer {
     if (subtitleUrl != _subtitleUpstreamUrl) {
       _subtitleUpstreamUrl = subtitleUrl;
       subChanged = true;
+    }
+    if (subChanged || mediaChanged) {
+      _log('updateTracks audioIdx=$_selectedAudioIndex subIdx=$_selectedSubtitleIndex subUrl=${_maskUrl(_subtitleUpstreamUrl)}');
     }
 
     if (mediaChanged) {
@@ -484,11 +496,15 @@ class CastWebRelayServer {
     }
 
     final auth = stripTokenAndBuildAuth(subUrl);
-    final candidates = <String>[auth.cleanUrl];
-    if (auth.cleanUrl.contains('Stream.vtt')) {
-      candidates.add(auth.cleanUrl.replaceFirst('Stream.vtt', 'Stream.srt'));
-    } else if (auth.cleanUrl.contains('Stream.srt')) {
-      candidates.insert(0, auth.cleanUrl.replaceFirst('Stream.srt', 'Stream.vtt'));
+    final streamExtRe = RegExp(r'Stream\.[a-zA-Z0-9]+', caseSensitive: false);
+    final candidates = <String>[];
+    if (streamExtRe.hasMatch(auth.cleanUrl)) {
+      final vttUrl = auth.cleanUrl.replaceFirst(streamExtRe, 'Stream.vtt');
+      final srtUrl = auth.cleanUrl.replaceFirst(streamExtRe, 'Stream.srt');
+      candidates.add(vttUrl);
+      if (srtUrl != vttUrl) candidates.add(srtUrl);
+    } else {
+      candidates.add(auth.cleanUrl);
     }
 
     int lastStatus = 0;
@@ -501,6 +517,7 @@ class CastWebRelayServer {
         final resp = await r.close().timeout(const Duration(seconds: 10));
         lastStatus = resp.statusCode;
         final bytes = await resp.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        _log('[SUB-RELAY] fetch url=${_maskUrl(candidate)} status=${resp.statusCode} bytes=${bytes.length}');
         if (resp.statusCode == HttpStatus.ok && bytes.isNotEmpty) {
           fetchedBytes = bytes;
           break;
@@ -510,7 +527,7 @@ class CastWebRelayServer {
           break;
         }
       } catch (e) {
-        _log('[SUB-RELAY] fetch error: $e');
+        _log('[SUB-RELAY] fetch url=${_maskUrl(candidate)} error=$e');
       }
     }
 

@@ -778,6 +778,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       trimmed,
       audioTrack: selectedAudio,
       audioIndex: currentItem?.selectedAudioIndex,
+      hasMultipleAudioTracks: (currentItem?.audioTracks.length ?? 0) > 1,
     );
     final effectiveSubUrl = _resolveSubtitleUpstreamUrl(
       trimmed,
@@ -957,6 +958,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
           upstreamUrl,
           audioTrack: selectedAudio,
           audioIndex: state.currentItem?.selectedAudioIndex,
+          hasMultipleAudioTracks: (state.currentItem?.audioTracks.length ?? 0) > 1,
         );
         final proxiedCastUrl = _relayServer.registerDirectCastMedia(castMediaUrl);
         final castType = castMediaUrl.toLowerCase().contains('.m3u8')
@@ -1360,6 +1362,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       item.upstreamUrl,
       audioTrack: track,
       audioIndex: track.index,
+      hasMultipleAudioTracks: item.audioTracks.length > 1,
     );
     final selectedSub = (item.selectedSubtitleIndex != null && item.selectedSubtitleIndex! >= 0)
         ? item.subtitles.where((s) => s.index == item.selectedSubtitleIndex).firstOrNull
@@ -1558,6 +1561,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     String url, {
     CastTrackOption? audioTrack,
     int? audioIndex,
+    bool hasMultipleAudioTracks = false,
   }) {
     var uri = Uri.tryParse(url);
     if (uri == null) return url;
@@ -1573,7 +1577,9 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     const browserSafeCodecs = {'aac', 'mp3', 'mp4a'};
     final lowerPath = uri.path.toLowerCase();
     final isBrowserMp4 = lowerPath.endsWith('.mp4') || lowerPath.endsWith('.m4v') || lowerPath.endsWith('.mov');
-    final canDirectPlay = browserSafeCodecs.contains(detectedCodec) && isBrowserMp4;
+    final canDirectPlay = browserSafeCodecs.contains(detectedCodec) &&
+        isBrowserMp4 &&
+        (!hasMultipleAudioTracks || effectiveAudioIdx == null);
 
     if (!canDirectPlay) {
       final segs = List<String>.from(uri.pathSegments);
@@ -1600,7 +1606,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       RegExp(r'((?:api_key|ApiKey)=)[^&]+', caseSensitive: false),
       r'$1***',
     );
-    debugPrint('[Go2Tv.Relay] Browser URL (codec=$detectedCodec): $maskedUrl');
+    debugPrint('[Go2Tv.Relay] Browser URL (codec=$detectedCodec, multiAudio=$hasMultipleAudioTracks): $maskedUrl');
     return finalUrl;
   }
 
