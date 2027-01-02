@@ -475,8 +475,14 @@ class CastWebRelayServer {
     _activeSubSession = session;
 
     final rcVal = await completer.future.timeout(
-      const Duration(seconds: 25),
-      onTimeout: () => null,
+      const Duration(minutes: 5),
+      onTimeout: () {
+        final sid = session.getSessionId();
+        if (sid != null) {
+          unawaited(FFmpegKit.cancel(sid));
+        }
+        return null;
+      },
     );
     if (_activeSubSession == session) {
       _activeSubSession = null;
@@ -1430,21 +1436,63 @@ class CastWebRelayServer {
     await req.response.close();
   }
 
+  String? _deriveSubtitleUrlFromUpstream() {
+    if (_selectedSubtitleIndex < 0 || _upstreamUrl.isEmpty) return null;
+    final uri = Uri.tryParse(_upstreamUrl);
+    if (uri == null) return null;
+    final segs = List<String>.from(uri.pathSegments);
+    final vIdx = segs.indexWhere((s) => s.toLowerCase() == 'videos');
+    if (vIdx < 0 || vIdx + 1 >= segs.length) return null;
+    final itemId = segs[vIdx + 1];
+    final mediaSourceId = uri.queryParameters['MediaSourceId'] ??
+        uri.queryParameters['mediaSourceId'] ??
+        itemId;
+    final prefix = segs.sublist(0, vIdx);
+    String? token;
+    uri.queryParameters.forEach((k, v) {
+      if ((k.toLowerCase() == 'api_key' || k.toLowerCase() == 'apikey') &&
+          v.isNotEmpty) {
+        token ??= v;
+      }
+    });
+    return uri
+        .replace(
+          pathSegments: [
+            ...prefix,
+            'Videos',
+            itemId,
+            mediaSourceId,
+            'Subtitles',
+            _selectedSubtitleIndex.toString(),
+            'Stream.vtt',
+          ],
+          queryParameters: token != null ? {'ApiKey': token!} : null,
+        )
+        .toString();
+  }
+
   Future<List<int>?> _fetchUpstreamSubtitleBytes() async {
-    final subUrl = _subtitleUpstreamUrl;
-    if (subUrl == null || subUrl.isEmpty || _selectedSubtitleIndex < 0) {
+    if (_selectedSubtitleIndex < 0) return null;
+    final rawSubUrl = (_subtitleUpstreamUrl != null && _subtitleUpstreamUrl!.isNotEmpty)
+        ? _subtitleUpstreamUrl!
+        : _deriveSubtitleUrlFromUpstream();
+    if (rawSubUrl == null || rawSubUrl.isEmpty) {
       return null;
     }
-    final auth = stripTokenAndBuildAuth(subUrl);
-    final streamExtRe = RegExp(r'Stream\.[a-zA-Z0-9]+', caseSensitive: false);
+    final auth = stripTokenAndBuildAuth(rawSubUrl);
+    final streamExtRe = RegExp(r'(?:/0)?/Stream\.[a-zA-Z0-9]+', caseSensitive: false);
     final candidates = <String>[];
+    void addCandidate(String u) {
+      if (!candidates.contains(u)) candidates.add(u);
+    }
+
     if (streamExtRe.hasMatch(auth.cleanUrl)) {
-      final vttUrl = auth.cleanUrl.replaceFirst(streamExtRe, 'Stream.vtt');
-      final srtUrl = auth.cleanUrl.replaceFirst(streamExtRe, 'Stream.srt');
-      candidates.add(vttUrl);
-      if (srtUrl != vttUrl) candidates.add(srtUrl);
+      addCandidate(auth.cleanUrl.replaceFirst(streamExtRe, '/Stream.vtt'));
+      addCandidate(auth.cleanUrl.replaceFirst(streamExtRe, '/0/Stream.vtt'));
+      addCandidate(auth.cleanUrl.replaceFirst(streamExtRe, '/Stream.srt'));
+      addCandidate(auth.cleanUrl.replaceFirst(streamExtRe, '/0/Stream.srt'));
     } else {
-      candidates.add(auth.cleanUrl);
+      addCandidate(auth.cleanUrl);
     }
 
     for (final candidate in candidates) {
@@ -1456,7 +1504,10 @@ class CastWebRelayServer {
         final bytes = await resp.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
         _log('[SUB-RELAY] fetch url=${_maskUrl(candidate)} status=${resp.statusCode} bytes=${bytes.length}');
         if (resp.statusCode == HttpStatus.ok && bytes.isNotEmpty) {
-          return bytes;
+          final decoded = SubtitleConverter.decodeText(bytes);
+          if (decoded.contains('-->')) {
+            return bytes;
+          }
         }
         if (resp.statusCode != HttpStatus.badRequest &&
             resp.statusCode != HttpStatus.notFound) {

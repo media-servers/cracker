@@ -1326,7 +1326,6 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       mediaSourceId,
       'Subtitles',
       track.index.toString(),
-      '0',
       'Stream.vtt',
     ];
     return uri
