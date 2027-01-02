@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:fladder/casting/cast_web_relay_server.dart';
 import 'package:fladder/casting/models/cast_models.dart';
@@ -13,7 +14,9 @@ import 'package:fladder/casting/protocols/airplay_client.dart';
 import 'package:fladder/casting/protocols/dlna_av_transport.dart';
 import 'package:fladder/providers/branding_provider.dart';
 import 'package:fladder/providers/cast/cast_v2_client.dart';
+import 'package:fladder/providers/settings/client_settings_provider.dart';
 import 'package:fladder/providers/syncplay/syncplay_provider.dart';
+import 'package:fladder/util/custom_color_themes.dart';
 
 class CastEngineState {
   const CastEngineState({
@@ -203,6 +206,12 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
     _relayServer.onBrowserState = _handleBrowserStateMap;
     _relayServer.onSyncAction = _handleSyncActionJson;
 
+    ref.listen(clientSettingsProvider, (_, _) {
+      if (_relayServer.isRunning) {
+        _relayServer.updateTheme(_buildThemePayload());
+      }
+    });
+
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       _channel.setMethodCallHandler((call) async {
         switch (call.method) {
@@ -225,6 +234,35 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
   }
 
   final Ref ref;
+
+  static String _hexRgb(Color c) {
+    final argb = c.toARGB32();
+    final rgb = (argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0');
+    return '#$rgb';
+  }
+
+  Map<String, dynamic> _buildThemePayload() {
+    final cs = ref.read(clientSettingsProvider);
+    final seedColor = (cs.themeColor ?? ColorThemes.fladder).color;
+    final platformDark =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+    final isDark = cs.themeMode == ThemeMode.dark ||
+        (cs.themeMode == ThemeMode.system && platformDark);
+    final scheme = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      dynamicSchemeVariant: cs.schemeVariant,
+    );
+    final surfaceColor = cs.amoledBlack && isDark ? Colors.black : scheme.surface;
+    final bgColor = cs.amoledBlack && isDark ? Colors.black : scheme.surfaceContainerLowest;
+    return {
+      'primary': _hexRgb(scheme.primary),
+      'surface': _hexRgb(surfaceColor),
+      'onSurface': _hexRgb(scheme.onSurface),
+      'background': _hexRgb(bgColor),
+      'isDark': isDark,
+    };
+  }
 
   void _handleSyncActionJson(String raw) {
     try {
@@ -832,6 +870,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         audioCount: audioCount,
         detectedAudioCodec: audioCodec,
         targetDeviceIp: state.selectedDevice?.host,
+        theme: _buildThemePayload(),
       );
 
       final boundPort = _relayServer.boundPort;
