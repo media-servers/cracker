@@ -808,11 +808,15 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       final audioCodec = _inferAudioCodec(selectedAudio);
       final isBrowserSafeAudio = const {'aac', 'mp3', 'mp4a'}.contains(audioCodec);
       final subIdx = currentItem?.selectedSubtitleIndex ?? -1;
+      final subRelIdx = (currentItem != null && subIdx >= 0)
+          ? currentItem.subtitles.indexWhere((s) => s.index == subIdx)
+          : 0;
       final useLocalHls = audioCount > 1 || !isBrowserSafeAudio;
 
       await _relayServer.startOrUpdate(
         upstreamUrl: effectiveUpstream,
         browserMediaUrl: browserMediaUrl,
+        mediaUid: currentItem?.id ?? trimmed,
         title: _activeTitle,
         subtitleUpstreamUrl: effectiveSubUrl,
         subtitleCodec: selectedSub?.codec,
@@ -822,6 +826,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
         totalDurationSec: totalDur,
         audioIndex: currentItem?.selectedAudioIndex ?? -1,
         subtitleIndex: subIdx,
+        subtitleRelativeIndex: subRelIdx >= 0 ? subRelIdx : 0,
         startPositionSec: currentItem?.resumePositionSec ?? 0,
         useLocalHls: useLocalHls,
         audioCount: audioCount,
@@ -1352,9 +1357,14 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
             .where((t) => t.index == updated.selectedAudioIndex)
             .firstOrNull ??
         updated.audioTracks.firstOrNull;
+    final subRelIdx = subIndex >= 0
+        ? updated.subtitles.indexWhere((s) => s.index == subIndex)
+        : 0;
     await _relayServer.updateTracks(
+      mediaUid: updated.id,
       audioIndex: updated.selectedAudioIndex,
       subtitleIndex: subIndex,
+      subtitleRelativeIndex: subRelIdx >= 0 ? subRelIdx : 0,
       subtitleUrl: subUrl,
       subtitleCodec: track?.codec,
       upstreamUrl: updated.upstreamUrl,
@@ -1366,7 +1376,7 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       subtitleVttUrl: (state.browserUrl != null &&
               subIndex >= 0 &&
               _relayServer.subtitleWarning == null)
-          ? '${state.browserUrl}/subtitles.vtt'
+          ? '${state.browserUrl}/subtitles.vtt?uid=${Uri.encodeQueryComponent(updated.id)}'
           : null,
       subtitleWarning: _relayServer.subtitleWarning,
       clearSubtitleWarning: _relayServer.subtitleWarning == null,
@@ -1411,9 +1421,15 @@ class CastEngineNotifier extends StateNotifier<CastEngineState> {
       selectedAudioIndex: track.index,
     );
     state = state.copyWith(queue: nextQueue);
+    final subIdx = item.selectedSubtitleIndex ?? -1;
+    final subRelIdx = subIdx >= 0
+        ? item.subtitles.indexWhere((s) => s.index == subIdx)
+        : 0;
     await _relayServer.updateTracks(
+      mediaUid: item.id,
       audioIndex: track.index,
-      subtitleIndex: item.selectedSubtitleIndex ?? -1,
+      subtitleIndex: subIdx,
+      subtitleRelativeIndex: subRelIdx >= 0 ? subRelIdx : 0,
       subtitleUrl: subUrl,
       subtitleCodec: selectedSub?.codec,
       upstreamUrl: directUrl,

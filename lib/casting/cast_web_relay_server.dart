@@ -28,14 +28,17 @@ class CastWebRelayServer {
   String _mdnsHostLabel = 'cracker';
   String? _customLogoPath;
   String _browserCode = '';
+  String _mediaUid = 'default';
   int _mediaVersion = 1;
   int _subtitleVersion = 1;
   int _selectedAudioIndex = -1;
   int _selectedSubtitleIndex = -1;
+  int _subtitleRelativeIndex = 0;
   double _totalDurationSec = 0;
 
   // On-device FFmpeg HLS + subtitle state
   Directory? _hlsDir;
+  Directory? _subsCacheDir;
   FFmpegSession? _activeAudioSession;
   FFmpegSession? _activeSubSession;
   bool _useLocalHls = false;
@@ -129,6 +132,12 @@ class CastWebRelayServer {
     return (cleanUrl: cleanStr, headers: headers);
   }
 
+  static String _sanitizeUid(String raw) {
+    final clean = raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    if (clean.isEmpty) return 'default';
+    return clean.length > 64 ? clean.substring(0, 64) : clean;
+  }
+
   Future<Directory> _ensureHlsDir() async {
     if (_hlsDir != null) {
       if (!await _hlsDir!.exists()) {
@@ -143,6 +152,42 @@ class CastWebRelayServer {
     }
     _hlsDir = dir;
     return dir;
+  }
+
+  Future<Directory> _ensureSubsCacheDir() async {
+    if (_subsCacheDir != null) {
+      if (!await _subsCacheDir!.exists()) {
+        await _subsCacheDir!.create(recursive: true);
+      }
+      return _subsCacheDir!;
+    }
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory('${tmp.path}/cracker_cast_subs');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    _subsCacheDir = dir;
+    return dir;
+  }
+
+  File _subCacheFile(Directory dir, String uid, int subIdx, String ext) {
+    return File('${dir.path}/${_sanitizeUid(uid)}_$subIdx.$ext');
+  }
+
+  Future<void> _purgeExpiredSubtitleCache() async {
+    try {
+      final dir = await _ensureSubsCacheDir();
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      await for (final entity in dir.list()) {
+        if (entity is File) {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+            _log('[SUB-CACHE] purged expired ${entity.path}');
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   String _maskFfmpegArgs(List<String> args) {
@@ -179,6 +224,17 @@ class CastWebRelayServer {
     return url;
   }
 
+  static String _stripAudioStreamIndex(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasQuery) return url;
+    final params = Map<String, String>.from(uri.queryParameters);
+    params.removeWhere((k, _) => k.toLowerCase() == 'audiostreamindex');
+    final clean = params.isEmpty
+        ? uri.replace(queryParameters: null)
+        : uri.replace(queryParameters: params);
+    return clean.toString().replaceFirst(RegExp(r'\?$'), '');
+  }
+
   Future<void> _cancelAndCleanLocalHls() async {
     final session = _activeAudioSession;
     _activeAudioSession = null;
@@ -196,9 +252,7 @@ class CastWebRelayServer {
         if (entity is File &&
             (entity.path.endsWith('.ts') ||
                 entity.path.endsWith('.tmp') ||
-                entity.path.endsWith('.m3u8') ||
-                entity.path.endsWith('.vtt') ||
-                entity.path.endsWith('.sup'))) {
+                entity.path.endsWith('.m3u8'))) {
           try {
             await entity.delete();
           } catch (_) {}
@@ -221,17 +275,6 @@ class CastWebRelayServer {
     _localSubtitleReady = false;
     _localSubtitleFormat = 'vtt';
     _subtitleWarning = null;
-    final dir = _hlsDir;
-    if (dir != null) {
-      for (final name in const ['subtitles.vtt', 'subtitles.sup']) {
-        final subFile = File('${dir.path}/$name');
-        if (await subFile.exists()) {
-          try {
-            await subFile.delete();
-          } catch (_) {}
-        }
-      }
-    }
   }
 
   List<String> _tailLines(String? raw, [int maxLines = 30]) {
@@ -364,11 +407,13 @@ class CastWebRelayServer {
     }
   }
 
-  Future<bool> _extractLocalSubtitle() async {
+  Future<bool> _extractLocalSubtitle({String? mapOverride}) async {
     final targetSubIdx = _selectedSubtitleIndex;
+    final targetUid = _mediaUid;
+    final relIdx = _subtitleRelativeIndex >= 0 ? _subtitleRelativeIndex : 0;
     if (targetSubIdx < 0) return false;
-    final dir = await _ensureHlsDir();
-    final outFile = File('${dir.path}/subtitles.vtt');
+    final subsDir = await _ensureSubsCacheDir();
+    final outFile = _subCacheFile(subsDir, targetUid, targetSubIdx, 'vtt');
     if (await outFile.exists()) {
       try {
         await outFile.delete();
@@ -377,7 +422,8 @@ class CastWebRelayServer {
 
     final auth = stripTokenAndBuildAuth(_upstreamUrl);
     final ffmpegAuthHeader = _formatFfmpegAuthHeader(auth.headers['Authorization']);
-    final inputUrl = _dedupeStaticQuery(auth.cleanUrl);
+    final inputUrl = _stripAudioStreamIndex(_dedupeStaticQuery(auth.cleanUrl));
+    final mapSpec = mapOverride ?? '0:$targetSubIdx?';
     final args = <String>[
       '-y',
       if (ffmpegAuthHeader != null) ...['-headers', ffmpegAuthHeader],
@@ -388,13 +434,15 @@ class CastWebRelayServer {
       '-reconnect_delay_max',
       '2',
       '-analyzeduration',
-      '2000000',
+      '10000000',
       '-probesize',
-      '2000000',
+      '10000000',
       '-i',
       inputUrl,
+      '-vn',
+      '-an',
       '-map',
-      '0:$targetSubIdx?',
+      mapSpec,
       '-c:s',
       'webvtt',
       outFile.path,
@@ -406,7 +454,7 @@ class CastWebRelayServer {
     _lastSubLogs = const [];
 
     _log(
-      '[FFMPEG-SUB] start subIdx=$targetSubIdx '
+      '[FFMPEG-SUB] start uid=$targetUid subIdx=$targetSubIdx map=$mapSpec '
       'codec=${_subtitleCodec ?? "unknown"} out=${outFile.path}',
     );
 
@@ -433,31 +481,48 @@ class CastWebRelayServer {
     if (_activeSubSession == session) {
       _activeSubSession = null;
     }
-    if (_selectedSubtitleIndex != targetSubIdx) return false;
+    if (_selectedSubtitleIndex != targetSubIdx || _mediaUid != targetUid) {
+      return false;
+    }
 
     if (rcVal != null && ReturnCode.isSuccess(ReturnCode(rcVal)) && await outFile.exists()) {
       final bytes = await outFile.readAsBytes();
-      final preview = utf8.decode(bytes.take(32).toList(), allowMalformed: true).trimLeft();
-      if (bytes.isNotEmpty && preview.startsWith('WEBVTT')) {
+      final decoded = utf8.decode(bytes, allowMalformed: true);
+      if (bytes.isNotEmpty && decoded.trimLeft().startsWith('WEBVTT') && decoded.contains('-->')) {
         _localSubtitleReady = true;
         _subtitleWarning = null;
-        _log('[FFMPEG-SUB] ready bytes=${bytes.length}');
+        _log('[FFMPEG-SUB] ready uid=$targetUid bytes=${bytes.length}');
         return true;
       }
+      _log('[FFMPEG-SUB] empty VTT (0 cues, bytes=${bytes.length}) map=$mapSpec');
+      try {
+        await outFile.delete();
+      } catch (_) {}
     }
 
-    _log('[FFMPEG-SUB] failed rc=$rcVal');
+    final fallbackMap = '0:s:$relIdx?';
+    if (mapOverride == null && mapSpec != fallbackMap) {
+      _log('[FFMPEG-SUB] retrying with subtitle-relative map=$fallbackMap');
+      return _extractLocalSubtitle(mapOverride: fallbackMap);
+    }
+
+    _log('[FFMPEG-SUB] failed rc=$rcVal map=$mapSpec');
     _localSubtitleReady = false;
+    if (_lastSubLogs.isEmpty) {
+      _lastSubLogs = ['FFmpeg produced 0 subtitle cues (rc=${rcVal ?? "timeout"}, map=$mapSpec).'];
+    }
     _subtitleWarning =
-        'Subtitle extraction failed (rc=${rcVal ?? "timeout"}). Check /debug/ffmpeg.';
+        'Subtitle extraction failed or produced 0 cues (rc=${rcVal ?? "timeout"}). Check /debug/ffmpeg.';
     return false;
   }
 
-  Future<bool> _extractLocalPgsSubtitle() async {
+  Future<bool> _extractLocalPgsSubtitle({String? mapOverride}) async {
     final targetSubIdx = _selectedSubtitleIndex;
+    final targetUid = _mediaUid;
+    final relIdx = _subtitleRelativeIndex >= 0 ? _subtitleRelativeIndex : 0;
     if (targetSubIdx < 0) return false;
-    final dir = await _ensureHlsDir();
-    final outFile = File('${dir.path}/subtitles.sup');
+    final subsDir = await _ensureSubsCacheDir();
+    final outFile = _subCacheFile(subsDir, targetUid, targetSubIdx, 'sup');
     if (await outFile.exists()) {
       try {
         await outFile.delete();
@@ -466,7 +531,8 @@ class CastWebRelayServer {
 
     final auth = stripTokenAndBuildAuth(_upstreamUrl);
     final ffmpegAuthHeader = _formatFfmpegAuthHeader(auth.headers['Authorization']);
-    final inputUrl = _dedupeStaticQuery(auth.cleanUrl);
+    final inputUrl = _stripAudioStreamIndex(_dedupeStaticQuery(auth.cleanUrl));
+    final mapSpec = mapOverride ?? '0:$targetSubIdx?';
     final subArgs = <String>[
       '-y',
       if (ffmpegAuthHeader != null) ...['-headers', ffmpegAuthHeader],
@@ -477,13 +543,15 @@ class CastWebRelayServer {
       '-reconnect_delay_max',
       '2',
       '-analyzeduration',
-      '2000000',
+      '10000000',
       '-probesize',
-      '2000000',
+      '10000000',
       '-i',
       inputUrl,
+      '-vn',
+      '-an',
       '-map',
-      '0:$targetSubIdx?',
+      mapSpec,
       '-c:s',
       'copy',
       outFile.path,
@@ -495,7 +563,7 @@ class CastWebRelayServer {
     _lastSubLogs = const [];
 
     _log(
-      '[FFMPEG-SUB] start PGS subIdx=$targetSubIdx '
+      '[FFMPEG-SUB] start PGS uid=$targetUid subIdx=$targetSubIdx map=$mapSpec '
       'codec=${_subtitleCodec ?? "pgssub"} out=${outFile.path}',
     );
 
@@ -522,7 +590,9 @@ class CastWebRelayServer {
     if (_activeSubSession == session) {
       _activeSubSession = null;
     }
-    if (_selectedSubtitleIndex != targetSubIdx) return false;
+    if (_selectedSubtitleIndex != targetSubIdx || _mediaUid != targetUid) {
+      return false;
+    }
 
     if (rcVal != null && ReturnCode.isSuccess(ReturnCode(rcVal)) && await outFile.exists()) {
       final len = await outFile.length();
@@ -530,13 +600,25 @@ class CastWebRelayServer {
         _localSubtitleFormat = 'pgs';
         _localSubtitleReady = true;
         _subtitleWarning = null;
-        _log('[FFMPEG-SUB] PGS ready bytes=$len');
+        _log('[FFMPEG-SUB] PGS ready uid=$targetUid bytes=$len');
         return true;
       }
+      try {
+        await outFile.delete();
+      } catch (_) {}
+    }
+
+    final fallbackMap = '0:s:$relIdx?';
+    if (mapOverride == null && mapSpec != fallbackMap) {
+      _log('[FFMPEG-SUB] retrying PGS with subtitle-relative map=$fallbackMap');
+      return _extractLocalPgsSubtitle(mapOverride: fallbackMap);
     }
 
     _log('[FFMPEG-SUB] PGS failed rc=$rcVal');
     _localSubtitleReady = false;
+    if (_lastSubLogs.isEmpty) {
+      _lastSubLogs = ['PGS extraction produced 0 bytes (rc=${rcVal ?? "timeout"}, map=$mapSpec).'];
+    }
     _subtitleWarning =
         'PGS subtitle extraction failed (rc=${rcVal ?? "timeout"}). Check /debug/ffmpeg.';
     return false;
@@ -546,14 +628,42 @@ class CastWebRelayServer {
     await _cancelAndCleanSubtitles();
     if (_selectedSubtitleIndex < 0) return;
 
+    final subsDir = await _ensureSubsCacheDir();
     final codecLower = _subtitleCodec?.trim().toLowerCase() ?? '';
-    if (_pgsSubtitleCodecs.contains(codecLower)) {
+    final isPgs = _pgsSubtitleCodecs.contains(codecLower);
+    final ext = isPgs ? 'sup' : 'vtt';
+    final cacheFile = _subCacheFile(subsDir, _mediaUid, _selectedSubtitleIndex, ext);
+    if (await cacheFile.exists()) {
+      final stat = await cacheFile.stat();
+      final isFresh = DateTime.now().difference(stat.modified) < const Duration(hours: 24);
+      if (isFresh && stat.size > 0) {
+        if (isPgs) {
+          _localSubtitleFormat = 'pgs';
+          _localSubtitleReady = true;
+          _subtitleWarning = null;
+          _log('[SUB-CACHE] hit PGS uid=$_mediaUid idx=$_selectedSubtitleIndex bytes=${stat.size}');
+          return;
+        } else {
+          final txt = await cacheFile.readAsString();
+          if (txt.contains('-->')) {
+            _localSubtitleFormat = 'vtt';
+            _localSubtitleReady = true;
+            _subtitleWarning = null;
+            _log('[SUB-CACHE] hit VTT uid=$_mediaUid idx=$_selectedSubtitleIndex bytes=${stat.size}');
+            return;
+          }
+        }
+      }
+    }
+
+    if (isPgs) {
       _localSubtitleFormat = 'pgs';
       if (asyncExtraction) {
         unawaited(_extractLocalPgsSubtitle().then((ok) {
           if (ok) {
             _subtitleVersion++;
             _sendWsCommand('reloadSubtitles', extra: {
+              'mediaUid': _mediaUid,
               'subtitleEnabled': _isSubtitleEnabled,
               'subtitleFormat': _localSubtitleFormat,
               'subtitleVersion': _subtitleVersion,
@@ -583,11 +693,12 @@ class CastWebRelayServer {
       final vtt = trimmed.startsWith('WEBVTT')
           ? decoded
           : SubtitleConverter.srtToVtt(decoded);
-      final dir = await _ensureHlsDir();
-      await File('${dir.path}/subtitles.vtt').writeAsBytes(utf8.encode(vtt));
-      _localSubtitleReady = true;
-      _subtitleWarning = null;
-      return;
+      if (vtt.contains('-->')) {
+        await cacheFile.writeAsBytes(utf8.encode(vtt));
+        _localSubtitleReady = true;
+        _subtitleWarning = null;
+        return;
+      }
     }
 
     if (asyncExtraction) {
@@ -595,6 +706,7 @@ class CastWebRelayServer {
         if (ok) {
           _subtitleVersion++;
           _sendWsCommand('reloadSubtitles', extra: {
+            'mediaUid': _mediaUid,
             'subtitleEnabled': _isSubtitleEnabled,
             'subtitleFormat': _localSubtitleFormat,
             'subtitleVersion': _subtitleVersion,
@@ -614,6 +726,7 @@ class CastWebRelayServer {
   Future<void> startOrUpdate({
     required String upstreamUrl,
     required String browserMediaUrl,
+    String? mediaUid,
     String? title,
     String? subtitleUpstreamUrl,
     String? subtitleCodec,
@@ -623,6 +736,7 @@ class CastWebRelayServer {
     double totalDurationSec = 0,
     int audioIndex = -1,
     int subtitleIndex = -1,
+    int subtitleRelativeIndex = 0,
     double startPositionSec = 0,
     bool useLocalHls = false,
     int audioCount = 0,
@@ -642,18 +756,25 @@ class CastWebRelayServer {
       _webServer!.defaultResponseHeaders.clear();
       _webServer!.listen(_handleWebRequest);
       _log('WebRelay bound to 0.0.0.0:${_webServer!.port}');
+      unawaited(_purgeExpiredSubtitleCache());
     }
 
+    final nextUid = _sanitizeUid(mediaUid ?? upstreamUrl);
+    final uidChanged = _mediaUid != nextUid;
     final sameMedia = _webServer != null &&
+        !uidChanged &&
         _upstreamUrl == upstreamUrl &&
         _browserMediaUrl == browserMediaUrl &&
         _selectedAudioIndex == audioIndex &&
         _useLocalHls == useLocalHls &&
         (!_useLocalHls || _activeAudioSession != null);
-    final subChanged = _selectedSubtitleIndex != subtitleIndex ||
+    final subChanged = uidChanged ||
+        _selectedSubtitleIndex != subtitleIndex ||
         _subtitleUpstreamUrl != subtitleUpstreamUrl ||
-        _subtitleCodec != subtitleCodec;
+        _subtitleCodec != subtitleCodec ||
+        _subtitleRelativeIndex != subtitleRelativeIndex;
 
+    _mediaUid = nextUid;
     _upstreamUrl = upstreamUrl;
     _browserMediaUrl = browserMediaUrl;
     if (title != null && title.trim().isNotEmpty) {
@@ -667,6 +788,7 @@ class CastWebRelayServer {
     _totalDurationSec = totalDurationSec;
     _selectedAudioIndex = audioIndex;
     _selectedSubtitleIndex = subtitleIndex;
+    _subtitleRelativeIndex = subtitleRelativeIndex;
     _useLocalHls = useLocalHls;
 
     if (sameMedia) {
@@ -678,6 +800,7 @@ class CastWebRelayServer {
         }
         _subtitleVersion++;
         _sendWsCommand('reloadSubtitles', extra: {
+          'mediaUid': _mediaUid,
           'subtitleEnabled': _isSubtitleEnabled,
           'subtitleFormat': _localSubtitleFormat,
           'subtitleVersion': _subtitleVersion,
@@ -686,10 +809,17 @@ class CastWebRelayServer {
       return;
     }
 
+    if (uidChanged) {
+      _syncPlaying = false;
+      _syncPositionSec = startPositionSec;
+      _syncUpdatedAtMs = 0;
+      unawaited(_purgeExpiredSubtitleCache());
+    }
+
     _log(
-      '[CAST-MODE] useLocalHls=$_useLocalHls '
+      '[CAST-MODE] uid=$_mediaUid useLocalHls=$_useLocalHls '
       'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
-      'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
+      'subIdx=$_selectedSubtitleIndex subRelIdx=$_subtitleRelativeIndex subCodec=${_subtitleCodec ?? "none"}',
     );
 
     _registerCurrentMedia();
@@ -702,6 +832,21 @@ class CastWebRelayServer {
       await _prepareSubtitleState();
     } else {
       await _cancelAndCleanSubtitles();
+    }
+    if (uidChanged) {
+      _sendWsCommand('reloadMedia', extra: {
+        'mediaUid': _mediaUid,
+        'mediaUrl': _browserMediaPath(),
+        'resumeSec': _useLocalHls ? 0 : startPositionSec,
+        'subtitleEnabled': _isSubtitleEnabled,
+        'subtitleFormat': _localSubtitleFormat,
+        'subtitleVersion': _subtitleVersion,
+        'subtitleUrl': _isSubtitleEnabled
+            ? (_localSubtitleFormat == 'pgs'
+                ? '/subtitles.sup?uid=${Uri.encodeQueryComponent(_mediaUid)}&v=$_subtitleVersion'
+                : '/subtitles.vtt?uid=${Uri.encodeQueryComponent(_mediaUid)}&v=$_subtitleVersion')
+            : '',
+      });
     }
   }
 
@@ -734,7 +879,7 @@ class CastWebRelayServer {
 
     _mediaVersion++;
     _subtitleVersion++;
-    _log('Registered media v$_mediaVersion (hls=$browserIsHls, localHls=$_useLocalHls, subIdx=$_selectedSubtitleIndex)');
+    _log('Registered media uid=$_mediaUid v$_mediaVersion (hls=$browserIsHls, localHls=$_useLocalHls, subIdx=$_selectedSubtitleIndex)');
   }
 
   /// Registers a single media URL directly with [MediaProxy] and returns the
@@ -750,8 +895,10 @@ class CastWebRelayServer {
   }
 
   Future<void> updateTracks({
+    String? mediaUid,
     int? audioIndex,
     int? subtitleIndex,
+    int? subtitleRelativeIndex,
     String? subtitleUrl,
     String? subtitleCodec,
     String? upstreamUrl,
@@ -765,6 +912,14 @@ class CastWebRelayServer {
     var mediaChanged = false;
     var subChanged = false;
 
+    if (mediaUid != null && mediaUid.trim().isNotEmpty) {
+      final nextUid = _sanitizeUid(mediaUid);
+      if (nextUid != _mediaUid) {
+        _mediaUid = nextUid;
+        mediaChanged = true;
+        subChanged = true;
+      }
+    }
     if (useLocalHls != null && useLocalHls != _useLocalHls) {
       _useLocalHls = useLocalHls;
       mediaChanged = true;
@@ -788,6 +943,10 @@ class CastWebRelayServer {
     if (totalDurationSec != null && totalDurationSec > 0) {
       _totalDurationSec = totalDurationSec;
     }
+    if (subtitleRelativeIndex != null && subtitleRelativeIndex != _subtitleRelativeIndex) {
+      _subtitleRelativeIndex = subtitleRelativeIndex;
+      subChanged = true;
+    }
     if (subtitleIndex != null && subtitleIndex != _selectedSubtitleIndex) {
       _selectedSubtitleIndex = subtitleIndex;
       subChanged = true;
@@ -802,9 +961,9 @@ class CastWebRelayServer {
     }
     if (subChanged || mediaChanged) {
       _log(
-        '[CAST-MODE] useLocalHls=$_useLocalHls '
+        '[CAST-MODE] uid=$_mediaUid useLocalHls=$_useLocalHls '
         'audioCount=$audioCount detectedCodec=${(detectedAudioCodec?.isNotEmpty ?? false) ? detectedAudioCodec : "unknown"} '
-        'subIdx=$_selectedSubtitleIndex subCodec=${_subtitleCodec ?? "none"}',
+        'subIdx=$_selectedSubtitleIndex subRelIdx=$_subtitleRelativeIndex subCodec=${_subtitleCodec ?? "none"}',
       );
     }
 
@@ -825,16 +984,21 @@ class CastWebRelayServer {
         await _cancelAndCleanLocalHls();
       }
       _sendWsCommand('reloadMedia', extra: {
+        'mediaUid': _mediaUid,
         'mediaUrl': _browserMediaPath(),
         'resumeSec': _useLocalHls ? 0 : null,
+        'subtitleEnabled': _isSubtitleEnabled,
+        'subtitleFormat': _localSubtitleFormat,
+        'subtitleVersion': _subtitleVersion,
         'subtitleUrl': _isSubtitleEnabled
             ? (_localSubtitleFormat == 'pgs'
-                ? '/subtitles.sup?v=$_subtitleVersion'
-                : '/subtitles.vtt?v=$_subtitleVersion')
+                ? '/subtitles.sup?uid=${Uri.encodeQueryComponent(_mediaUid)}&v=$_subtitleVersion'
+                : '/subtitles.vtt?uid=${Uri.encodeQueryComponent(_mediaUid)}&v=$_subtitleVersion')
             : '',
       });
     } else if (subChanged) {
       _sendWsCommand('reloadSubtitles', extra: {
+        'mediaUid': _mediaUid,
         'subtitleEnabled': _isSubtitleEnabled,
         'subtitleFormat': _localSubtitleFormat,
         'subtitleVersion': _subtitleVersion,
@@ -896,13 +1060,14 @@ class CastWebRelayServer {
   }
 
   String _browserMediaPath() {
+    final uidQ = Uri.encodeQueryComponent(_mediaUid);
     if (_useLocalHls) {
-      return '/local-hls/master.m3u8?v=$_mediaVersion';
+      return '/local-hls/master.m3u8?uid=$uidQ&v=$_mediaVersion';
     }
     final isHls = _browserMediaUrl.toLowerCase().contains('.m3u8');
     return isHls
-        ? '/media/master.m3u8?v=$_mediaVersion'
-        : '/media/stream.mp4?v=$_mediaVersion';
+        ? '/media/master.m3u8?uid=$uidQ&v=$_mediaVersion'
+        : '/media/stream.mp4?uid=$uidQ&v=$_mediaVersion';
   }
 
   Future<void> _handleWebRequest(HttpRequest req) async {
@@ -951,10 +1116,11 @@ class CastWebRelayServer {
         return;
       }
 
-      if (path == '/sync/state' || path == '/state') {
+      if ((path == '/sync/state' || path == '/state') && req.method == 'GET') {
         req.response.headers.contentType = ContentType.json;
         req.response.headers.set('Cache-Control', 'no-store');
         req.response.write(jsonEncode({
+          'mediaUid': _mediaUid,
           'playing': _syncPlaying,
           'positionSec': _syncPositionSec,
           'updatedAt': _syncUpdatedAtMs,
@@ -969,8 +1135,42 @@ class CastWebRelayServer {
         return;
       }
 
+      if ((path == '/sync/state' || path == '/state') && req.method == 'POST') {
+        final body = await utf8.decoder.bind(req).join();
+        try {
+          final map = jsonDecode(body);
+          if (map is Map<String, dynamic>) {
+            final playing = map['playing'] == true || map['isPlaying'] == true;
+            final pos = (map['positionSec'] as num?)?.toDouble() ??
+                (map['position'] as num?)?.toDouble();
+            if (pos != null && pos.isFinite && pos >= 0) {
+              updateSyncState(playing: playing, positionSec: pos);
+            }
+            onBrowserState?.call(map);
+          }
+        } catch (_) {}
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write('{"ok":true}');
+        await req.response.close();
+        return;
+      }
+
       if (path == '/sync/action' && req.method == 'POST') {
         final body = await utf8.decoder.bind(req).join();
+        try {
+          final map = jsonDecode(body);
+          if (map is Map<String, dynamic>) {
+            final type = map['type']?.toString();
+            final pos = (map['positionSec'] as num?)?.toDouble();
+            if (pos != null && pos.isFinite && pos >= 0) {
+              final nextPlaying = type == 'play'
+                  ? true
+                  : (type == 'pause' ? false : _syncPlaying);
+              updateSyncState(playing: nextPlaying, positionSec: pos);
+            }
+          }
+        } catch (_) {}
         onSyncAction?.call(body);
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.json;
@@ -1110,6 +1310,21 @@ class CastWebRelayServer {
         }
       }
     }
+    final subsDir = await _ensureSubsCacheDir();
+    final subFiles = <Map<String, dynamic>>[];
+    if (await subsDir.exists()) {
+      await for (final entity in subsDir.list()) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.isNotEmpty
+              ? entity.uri.pathSegments.last
+              : entity.path;
+          subFiles.add({
+            'name': name,
+            'bytes': await entity.length(),
+          });
+        }
+      }
+    }
     var liveLogs = _lastFfmpegLogs;
     if (liveLogs.isEmpty && _activeAudioSession != null) {
       liveLogs = _tailLines(await _activeAudioSession!.getAllLogsAsString());
@@ -1123,6 +1338,7 @@ class CastWebRelayServer {
     req.response.headers.contentType = ContentType.json;
     req.response.headers.set('Cache-Control', 'no-store');
     req.response.write(jsonEncode({
+      'mediaUid': _mediaUid,
       'useLocalHls': _useLocalHls,
       'selectedAudioIndex': _selectedAudioIndex,
       'selectedSubtitleIndex': _selectedSubtitleIndex,
@@ -1140,13 +1356,21 @@ class CastWebRelayServer {
       'lastSubLogs': liveSubLogs,
       'hlsDir': dir.path,
       'hlsDirFiles': files,
+      'subsCacheDir': subsDir.path,
+      'subsCacheFiles': subFiles,
     }));
     await req.response.close();
   }
 
   Future<void> _servePgsSubtitles(HttpRequest req) async {
-    final dir = await _ensureHlsDir();
-    final file = File('${dir.path}/subtitles.sup');
+    final reqUid = req.uri.queryParameters['uid'];
+    if (reqUid != null && reqUid.isNotEmpty && _sanitizeUid(reqUid) != _mediaUid) {
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
+    final subsDir = await _ensureSubsCacheDir();
+    final file = _subCacheFile(subsDir, _mediaUid, _selectedSubtitleIndex, 'sup');
     if (_selectedSubtitleIndex < 0 || !await file.exists()) {
       req.response.statusCode = HttpStatus.notFound;
       await req.response.close();
@@ -1245,9 +1469,16 @@ class CastWebRelayServer {
     return null;
   }
 
-  /// Serves `/subtitles.vtt` from upstream `Stream.vtt`/`Stream.srt` or
-  /// on-device FFmpeg extraction (`<tempDir>/cracker_cast_hls/subtitles.vtt`).
+  /// Serves `/subtitles.vtt` from keyed 24h cache, upstream `Stream.vtt`/`Stream.srt`,
+  /// or on-device FFmpeg extraction (`<tempDir>/cracker_cast_subs/<uid>_<idx>.vtt`).
   Future<void> _serveSubtitles(HttpRequest req) async {
+    final reqUid = req.uri.queryParameters['uid'];
+    if (reqUid != null && reqUid.isNotEmpty && _sanitizeUid(reqUid) != _mediaUid) {
+      _log('[SUB-RELAY] uid mismatch req=$reqUid active=$_mediaUid');
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+      return;
+    }
     if (_selectedSubtitleIndex < 0 || _subtitleWarning != null) {
       _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=false upstream=0 bytes=0');
       req.response.statusCode = HttpStatus.notFound;
@@ -1255,13 +1486,14 @@ class CastWebRelayServer {
       return;
     }
 
-    final dir = await _ensureHlsDir();
-    final localSubFile = File('${dir.path}/subtitles.vtt');
+    final subsDir = await _ensureSubsCacheDir();
+    final localSubFile = _subCacheFile(subsDir, _mediaUid, _selectedSubtitleIndex, 'vtt');
     List<int>? outBytes;
 
-    if (_localSubtitleReady && await localSubFile.exists()) {
+    if (await localSubFile.exists()) {
       final localBytes = await localSubFile.readAsBytes();
-      if (localBytes.isNotEmpty) {
+      final decoded = utf8.decode(localBytes, allowMalformed: true);
+      if (localBytes.isNotEmpty && decoded.contains('-->')) {
         outBytes = localBytes;
       }
     }
@@ -1279,7 +1511,10 @@ class CastWebRelayServer {
         final vtt = trimmed.startsWith('WEBVTT')
             ? decoded
             : SubtitleConverter.srtToVtt(decoded);
-        outBytes = utf8.encode(vtt);
+        if (vtt.contains('-->')) {
+          outBytes = utf8.encode(vtt);
+          await localSubFile.writeAsBytes(outBytes);
+        }
       }
     }
 
@@ -1290,7 +1525,7 @@ class CastWebRelayServer {
       return;
     }
 
-    _log('[SUB-RELAY] idx=$_selectedSubtitleIndex enabled=true bytes=${outBytes.length}');
+    _log('[SUB-RELAY] uid=$_mediaUid idx=$_selectedSubtitleIndex enabled=true bytes=${outBytes.length}');
 
     req.response.statusCode = HttpStatus.ok;
     req.response.headers.contentType = ContentType('text', 'vtt', charset: 'utf-8');
@@ -1330,6 +1565,12 @@ class CastWebRelayServer {
           try {
             final map = jsonDecode(msg);
             if (map is Map<String, dynamic>) {
+              final isPlaying = map['isPlaying'] == true || map['playing'] == true;
+              final pos = (map['position'] as num?)?.toDouble() ??
+                  (map['positionSec'] as num?)?.toDouble();
+              if (pos != null && pos.isFinite && pos >= 0) {
+                updateSyncState(playing: isPlaying, positionSec: pos);
+              }
               onBrowserState?.call(map);
             }
           } catch (_) {}
@@ -1374,6 +1615,7 @@ class CastWebRelayServer {
     final safeTitle = _escHtml(_title);
     final safeMedia = _escHtml(_browserMediaPath());
     final safeHost = _escHtml(_mdnsHostLabel);
+    final safeUid = _escHtml(_mediaUid);
     final initialSubEnabled = _isSubtitleEnabled;
 
     const svgPlay =
@@ -1405,11 +1647,13 @@ class CastWebRelayServer {
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#000;color:#fff;font-family:system-ui,-apple-system,sans-serif;height:100%;overflow:hidden}
-#player-root{position:fixed;inset:0;width:100vw;height:100vh;background:#000;overflow:hidden}
+#player-root{position:fixed;inset:0;width:100vw;height:100vh;background:#000;overflow:hidden;cursor:default}
 #player-root.controls-hidden{cursor:none}
 #player-root.controls-hidden #controls{opacity:0;pointer-events:none}
+#player-root:not(.controls-hidden) #controls{opacity:1;pointer-events:auto}
 #bar{display:none}
 video{width:100%;height:100%;object-fit:contain;background:#000;outline:none;display:block}
+video::cue{background:rgba(0,0,0,0.72);color:#fff;font-size:clamp(16px,2.2vw,28px)}
 #subtitle-overlay{position:absolute;left:0;right:0;bottom:8%;z-index:20;pointer-events:none;text-align:center;padding:0 7.5%}
 #subtitle-text{display:none;max-width:100%;font-size:clamp(16px,2.2vw,28px);line-height:1.4;color:#fff;background:rgba(0,0,0,0.72);padding:4px 12px;border-radius:6px;white-space:pre-line}
 #controls{position:absolute;left:0;right:0;bottom:0;z-index:30;padding:24px 16px 14px;background:linear-gradient(transparent,rgba(0,0,0,0.85));display:flex;flex-direction:column;gap:8px;transition:opacity .25s ease}
@@ -1455,13 +1699,14 @@ video{width:100%;height:100%;object-fit:contain;background:#000;outline:none;dis
   </div>
 </div>
 <script>
+window.MEDIA_UID='$safeUid';
 window.MEDIA_DURATION_SEC=$_totalDurationSec;
 window.BROWSER_MEDIA_URL='$safeMedia';
 (function(){
   const root=document.getElementById('player-root'),v=document.getElementById('v'),f=document.getElementById('fs'),uWrap=document.getElementById('unlock-overlay'),uBtn=document.getElementById('unlock'),subOverlay=document.getElementById('subtitle-overlay'),subText=document.getElementById('subtitle-text'),seekBar=document.getElementById('seek-bar'),seekEl=document.getElementById('seek'),timeLbl=document.getElementById('time-label'),ppBtn=document.getElementById('pp'),muteBtn=document.getElementById('mute-btn'),ccBtn=document.getElementById('cc-btn');
   const SVG_PLAY='$svgPlay',SVG_PAUSE='$svgPause',SVG_VOL_ON='$svgVolOn',SVG_VOL_MUTE='$svgVolMute',SVG_FS_ENTER='$svgFsEnter',SVG_FS_EXIT='$svgFsExit';
   v.muted=false;v.playsInline=true;
-  let ws=null,rt=null,hls=null,pgsRenderer=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,lastMediaVer=$_mediaVersion,lastSubVer=-1,subEnabled=$initialSubEnabled,subUserHidden=false,subFormat='$_localSubtitleFormat',vttCues=[],hideTimer=null;
+  let ws=null,rt=null,hls=null,pgsRenderer=null,buf=false,isApplyingRemoteSync=false,isScrubbing=false,currentUid=window.MEDIA_UID,lastMediaVer=$_mediaVersion,lastSubVer=-1,subEnabled=$initialSubEnabled,subUserHidden=false,subFormat='$_localSubtitleFormat',vttCues=[],hideTimer=null;
   function updatePlayIcon(){
     const paused=v.paused||v.ended;
     ppBtn.innerHTML=paused?SVG_PLAY:SVG_PAUSE;
@@ -1499,14 +1744,38 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       else if(root.webkitRequestFullscreen){root.webkitRequestFullscreen();}
     }catch(_){}
   }
+  function clearTrackElements(){
+    const tracks=v.querySelectorAll('track');
+    for(let i=0;i<tracks.length;i++){try{tracks[i].remove();}catch(_){}}
+    if(v.textTracks){
+      for(let i=0;i<v.textTracks.length;i++){
+        try{v.textTracks[i].mode='disabled';}catch(_){}
+      }
+    }
+  }
   function destroyPgs(){
     if(pgsRenderer){
       try{pgsRenderer.dispose();}catch(e){}
       pgsRenderer=null;
     }
   }
-  function loadPgsSubtitles(ver){
+  function resetForNewMedia(nextUid,nextMediaVer){
+    if(hls){try{hls.destroy();}catch(_){}hls=null;}
+    try{v.pause();v.removeAttribute('src');v.load();}catch(_){}
+    clearTrackElements();
     destroyPgs();
+    vttCues=[];
+    renderSubOverlay();
+    currentUid=nextUid;
+    lastMediaVer=nextMediaVer||0;
+    lastSubVer=-1;
+    subUserHidden=false;
+    updateCcIcon();
+    updateTimeline();
+  }
+  function loadPgsSubtitles(ver,uid){
+    destroyPgs();
+    clearTrackElements();
     vttCues=[];
     renderSubOverlay();
     if(subUserHidden)return;
@@ -1515,11 +1784,12 @@ window.BROWSER_MEDIA_URL='$safeMedia';
       console.warn('[SUB-UI] libpgs not loaded');
       return;
     }
+    const url='/subtitles.sup?uid='+encodeURIComponent(uid||currentUid)+'&v='+ver;
     pgsRenderer=new window.libpgs.PgsRenderer({
       video:videoEl,
-      subUrl:'/subtitles.sup?v='+ver,
+      subUrl:url,
     });
-    console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=pgs subtitleVersion='+ver+' libpgs=attached');
+    console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=pgs uid='+(uid||currentUid)+' subtitleVersion='+ver+' libpgs=attached');
   }
   function fmtTime(sec){
     if(!Number.isFinite(sec)||sec<0)sec=0;
@@ -1564,39 +1834,59 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     }
     return cues;
   }
+  function hasShowingTextTrack(){
+    if(!v.textTracks)return false;
+    for(let i=0;i<v.textTracks.length;i++){
+      if(v.textTracks[i].mode==='showing')return true;
+    }
+    return false;
+  }
   function renderSubOverlay(){
     if(!subOverlay||!subText)return;
-    if(!subEnabled||subUserHidden){subText.innerText='';subText.style.display='none';return;}
+    if(!subEnabled||subUserHidden||hasShowingTextTrack()){subText.innerText='';subText.style.display='none';return;}
     const cur=absPos(),active=[];
     if(vttCues.length>0){
       for(let i=0;i<vttCues.length;i++){if(cur>=vttCues[i].start&&cur<=vttCues[i].end)active.push(vttCues[i].text);}
-    }else if(v.textTracks&&v.textTracks.length>0){
-      for(let tIdx=0;tIdx<v.textTracks.length;tIdx++){
-        const tr=v.textTracks[tIdx];
-        if(tr.mode==='disabled')tr.mode='hidden';
-        if(tr.activeCues&&tr.activeCues.length>0){
-          for(let cIdx=0;cIdx<tr.activeCues.length;cIdx++){
-            const txt=(tr.activeCues[cIdx].text||'').replace(/\\{\\\\an\\d+\\}/gi,'').replace(/<[^>]+>/g,'').trim();
-            if(txt)active.push(txt);
-          }
-          break;
-        }
-      }
     }
     if(active.length>0){subText.innerText=active.join('\\n');subText.style.display='inline-block';}
     else{subText.innerText='';subText.style.display='none';}
   }
-  function fetchSubtitles(ver){
-    if(!subEnabled){vttCues=[];renderSubOverlay();return;}
-    fetch('/subtitles.vtt?v='+ver,{cache:'no-store'}).then(function(res){
+  function fetchSubtitles(ver,uid){
+    const targetUid=uid||currentUid;
+    if(!subEnabled||subUserHidden){clearTrackElements();vttCues=[];renderSubOverlay();return;}
+    const url='/subtitles.vtt?uid='+encodeURIComponent(targetUid)+'&v='+ver;
+    clearTrackElements();
+    const tr=document.createElement('track');
+    tr.id='sub-track';
+    tr.kind='subtitles';
+    tr.srclang='en';
+    tr.label='Subtitles';
+    tr.src=url;
+    tr.default=true;
+    tr.addEventListener('load',function(){
+      if(targetUid!==currentUid||ver!==lastSubVer)return;
+      try{tr.track.mode='showing';}catch(_){}
+      renderSubOverlay();
+    });
+    tr.addEventListener('error',function(){
+      console.warn('[SUB-UI] <track> load error url='+url);
+    });
+    v.appendChild(tr);
+    try{if(tr.track)tr.track.mode='showing';}catch(_){}
+    fetch(url,{cache:'no-store'}).then(function(res){
       return res.text().then(function(body){
+        if(targetUid!==currentUid||ver!==lastSubVer)return;
         const cues=res.ok?parseVtt(body):[];
         vttCues=cues;
-        console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=vtt subtitleVersion='+ver+' status='+res.status+' cues='+cues.length);
+        console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=vtt uid='+targetUid+' subtitleVersion='+ver+' status='+res.status+' cues='+cues.length);
+        if(!res.ok||cues.length===0){
+          console.warn('[SUB-UI] subtitleWarning: empty or failed VTT response status='+res.status+' bytes='+body.length);
+        }
         renderSubOverlay();
       });
-    }).catch(function(){
-      console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat=vtt subtitleVersion='+ver+' status=0 cues=0');
+    }).catch(function(err){
+      if(targetUid!==currentUid)return;
+      console.warn('[SUB-UI] subtitle fetch error:',err);
       vttCues=[];renderSubOverlay();
     });
   }
@@ -1668,42 +1958,52 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   }
   uBtn.addEventListener('click',function(){hideUnlock();v.muted=false;v.volume=1;updateMuteIcon();v.play().catch(function(){});tryFullscreen();showControls();});
   function sendState(){
-    if(!ws||ws.readyState!==1)return;
-    ws.send(JSON.stringify({isPlaying:!v.paused&&!v.ended,buffering:buf,position:absPos(),duration:effDur(),volume:v.volume,muted:v.muted}));
+    const payload=JSON.stringify({mediaUid:currentUid,isPlaying:!v.paused&&!v.ended,playing:!v.paused&&!v.ended,buffering:buf,position:absPos(),positionSec:absPos(),duration:effDur(),volume:v.volume,muted:v.muted});
+    if(ws&&ws.readyState===1){
+      ws.send(payload);
+    }else{
+      fetch('/state',{method:'POST',headers:{'Content-Type':'application/json'},body:payload}).catch(function(){});
+    }
   }
   function postSyncAction(type){
     if(isApplyingRemoteSync)return;
-    fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:absPos()})}).catch(function(){});
+    fetch('/sync/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:type,positionSec:absPos(),mediaUid:currentUid})}).catch(function(){});
   }
-  function applySubtitleState(enabled,fmt,ver){
+  function applySubtitleState(enabled,fmt,ver,uid){
     subEnabled=!!enabled;
     subFormat=fmt||'vtt';
     lastSubVer=(ver!==undefined&&ver!==null)?ver:lastSubVer;
+    const targetUid=uid||currentUid;
     updateCcIcon();
     if(!subEnabled||subUserHidden){
+      clearTrackElements();
       destroyPgs();
       vttCues=[];
       renderSubOverlay();
-      console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat='+subFormat+' subtitleVersion='+lastSubVer+' hidden='+subUserHidden);
+      console.log('[SUB-UI] subtitleEnabled='+subEnabled+' subtitleFormat='+subFormat+' uid='+targetUid+' subtitleVersion='+lastSubVer+' hidden='+subUserHidden);
       return;
     }
     if(subFormat==='pgs'){
-      loadPgsSubtitles(lastSubVer);
+      loadPgsSubtitles(lastSubVer,targetUid);
     }else{
       destroyPgs();
-      fetchSubtitles(lastSubVer);
+      fetchSubtitles(lastSubVer,targetUid);
     }
   }
   function pollSyncState(){
     fetch('/sync/state',{cache:'no-store'}).then(function(r){return r.json();}).then(function(st){
-      if(st.mediaVersion&&st.mediaVersion!==lastMediaVer){
+      if(st.mediaUid&&st.mediaUid!==currentUid){
+        resetForNewMedia(st.mediaUid,st.mediaVersion);
+        attachMedia(st.mediaUrl||window.BROWSER_MEDIA_URL,0,true);
+      }else if(st.mediaVersion&&st.mediaVersion!==lastMediaVer){
         lastMediaVer=st.mediaVersion;
         const resume=absPos(),wasPlaying=!v.paused;
         attachMedia(st.mediaUrl||window.BROWSER_MEDIA_URL,resume,wasPlaying);
       }
       const nextFmt=st.subtitleFormat||'vtt';
+      const activeUid=st.mediaUid||currentUid;
       if(typeof st.subtitleEnabled==='boolean'&&(st.subtitleEnabled!==subEnabled||st.subtitleVersion!==lastSubVer||nextFmt!==subFormat)){
-        applySubtitleState(st.subtitleEnabled,nextFmt,st.subtitleVersion);
+        applySubtitleState(st.subtitleEnabled,nextFmt,st.subtitleVersion,activeUid);
       }
     }).catch(function(){});
   }
@@ -1720,9 +2020,24 @@ window.BROWSER_MEDIA_URL='$safeMedia';
         else if(m.cmd==='seek'&&typeof m.value==='number')v.currentTime=m.value;
         else if(m.cmd==='volume'&&typeof m.value==='number'){v.volume=Math.min(1,Math.max(0,m.value));updateMuteIcon();}
         else if(m.cmd==='mute'){v.muted=!!m.value;updateMuteIcon();}
-        else if(m.cmd==='stop'){destroyPgs();v.pause();v.removeAttribute('src');v.load();}
-        else if(m.cmd==='reloadMedia'){const r=(typeof m.resumeSec==='number')?m.resumeSec:absPos();attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,r,!v.paused);}
-        else if(m.cmd==='reloadSubtitles'){applySubtitleState(m.subtitleEnabled,m.subtitleFormat,m.subtitleVersion);}
+        else if(m.cmd==='stop'){clearTrackElements();destroyPgs();v.pause();v.removeAttribute('src');v.load();}
+        else if(m.cmd==='reloadMedia'){
+          if(m.mediaUid&&m.mediaUid!==currentUid){
+            resetForNewMedia(m.mediaUid,0);
+            attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,0,true);
+            if(typeof m.subtitleEnabled==='boolean'){
+              applySubtitleState(m.subtitleEnabled,m.subtitleFormat||'vtt',m.subtitleVersion||1,m.mediaUid);
+            }
+          }else{
+            const r=(typeof m.resumeSec==='number')?m.resumeSec:absPos();
+            attachMedia(m.mediaUrl||window.BROWSER_MEDIA_URL,r,!v.paused);
+          }
+        }
+        else if(m.cmd==='reloadSubtitles'){
+          if(!m.mediaUid||m.mediaUid===currentUid){
+            applySubtitleState(m.subtitleEnabled,m.subtitleFormat,m.subtitleVersion,m.mediaUid||currentUid);
+          }
+        }
       }catch(_){}
     };
   }
@@ -1733,7 +2048,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   ccBtn.addEventListener('click',function(){
     subUserHidden=!subUserHidden;
     updateCcIcon();
-    applySubtitleState(subEnabled,subFormat,lastSubVer);
+    applySubtitleState(subEnabled,subFormat,lastSubVer,currentUid);
     showControls();
   });
   v.addEventListener('play',function(){updatePlayIcon();sendState();postSyncAction('play');scheduleHide();});
@@ -1745,8 +2060,9 @@ window.BROWSER_MEDIA_URL='$safeMedia';
     else if(document.webkitExitFullscreen){document.webkitExitFullscreen();}
     showControls();
   });
-  document.addEventListener('fullscreenchange',updateFsIcon);
-  document.addEventListener('webkitfullscreenchange',updateFsIcon);
+  function onFullscreenChange(){updateFsIcon();showControls();}
+  document.addEventListener('fullscreenchange',onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange',onFullscreenChange);
   root.addEventListener('mousemove',showControls);
   root.addEventListener('touchstart',showControls,{passive:true});
   function onFirstTap(){tryFullscreen();}
@@ -1755,7 +2071,7 @@ window.BROWSER_MEDIA_URL='$safeMedia';
   function startPlayer(){
     updatePlayIcon();updateMuteIcon();updateCcIcon();updateFsIcon();
     attachMedia(window.BROWSER_MEDIA_URL,0,true);
-    if(subEnabled)applySubtitleState(subEnabled,subFormat,$_subtitleVersion);
+    if(subEnabled)applySubtitleState(subEnabled,subFormat,$_subtitleVersion,currentUid);
     updateTimeline();
     connectWs();
     pollSyncState();
